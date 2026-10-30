@@ -88,6 +88,22 @@ class TestToolReferences(unittest.TestCase):
                 self.assertIn(phrase, SKILL)
         self.assertNotRegex(SKILL, r"rank_frames[^\n]{0,40}(自动标|直接标)")
 
+    def test_qc_check_is_documented_and_runs_before_recycle(self):
+        self.assertEqual(set(TOOLS["qc_check"].get("properties", {})), {"pid"})
+        self.assertIn("us-tools:qc_check", SKILL)
+        self.assertLess(SKILL.index("us-tools:qc_check"), SKILL.index("us-tools:recycle`（重复"))
+        for phrase in ("没有真值验证", "疑似", "不等于标得对", "truncated"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, SKILL)
+
+    def test_qc_codes_in_skill_exist_in_code(self):
+        """Skill 提到的质控概念必须对应 qc.py 里真实存在的规则。"""
+        from us_copilot_core import qc
+        src = Path(qc.__file__).read_text(encoding="utf-8")
+        for code in ("bad_label", "no_shapes", "tiny_shape", "huge_shape", "overlapping_shapes",
+                     "duplicate_shape", "color_frame_annotated"):
+            self.assertIn(f'"{code}"', src)
+
     def test_save_annotation_takes_labels_not_label(self):
         props = set(TOOLS["save_annotation"].get("properties", {}))
         self.assertIn("labels", props)

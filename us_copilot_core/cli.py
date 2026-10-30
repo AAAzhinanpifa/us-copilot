@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import annotate, flywheel, labelme_io, patients, recycle as recycle_mod
+from . import annotate, flywheel, labelme_io, patients, qc as qc_mod, recycle as recycle_mod
 from . import report as report_mod
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "patients"
@@ -54,7 +54,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="us-copilot",
                                  description="超声标注副驾驶（无 agent 路径）")
     ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "rank", "preannotate",
-                                    "recycle", "flywheel"])
+                                    "qc", "recycle", "flywheel"])
     ap.add_argument("pid", nargs="?", help="患者编号，如 P001")
     ap.add_argument("--lesion", action="append", metavar="LABEL[:x1,y1,x2,y2]",
                     help="一个病灶，可重复；如 --lesion mass:290,160,800,500 "
@@ -114,6 +114,19 @@ def main() -> None:
             if r["status"] == "partial":
                 miss = ", ".join(f"第{i + 1}个({r['lesions'][i]['label']})" for i in r["empty_lesions"])
                 print(f"⚠️ 以下病灶没分出轮廓，需人工补画：{miss}")
+
+    elif a.cmd == "qc":
+        r = qc_mod.qc_patient(patients.safe_pid_dir(_root(), a.pid))
+        print(f"{r['pid']}：{r['n_json']} 份 JSON / {r['n_images']} 张图，"
+              f"错误 {r['n_errors']}，提醒 {r['n_warnings']}  {r['by_code']}")
+        for i in r["issues"][:30]:
+            print(f"  [{'错误' if i['level'] == 'error' else '提醒'}] {i['image']}  {i['code']}: {i['msg']}")
+        if r["truncated"] or len(r["issues"]) > 30:
+            print("  …只显示前 30 条，各类问题的总数见首行")
+        if r["color_candidates"]:
+            print("疑似彩色帧（启发式，需人确认；规范：彩色图不标）：")
+            for c in r["color_candidates"][:10]:
+                print(f"  {c['color_frac']:.1%}  {c['image']}{'  ← 已有标注' if c['annotated'] else ''}")
 
     elif a.cmd == "recycle":
         r = recycle_mod.recycle(patients.safe_pid_dir(_root(), a.pid))

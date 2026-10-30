@@ -19,7 +19,7 @@ except ImportError:                                   # mcp 1.x
     from mcp.server.fastmcp.exceptions import ToolError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from us_copilot_core import annotate, flywheel, infer, labelme_io, patients  # noqa: E402
+from us_copilot_core import annotate, flywheel, infer, labelme_io, patients, qc  # noqa: E402
 from us_copilot_core import recycle as recycle_mod  # noqa: E402
 from us_copilot_core import report as report_mod  # noqa: E402
 
@@ -108,6 +108,20 @@ def save_annotation(pid: str, image: str,
     return labelme_io.save_annotation(patients.safe_pid_dir(ROOT, pid), image,
                                        polygons, labels=labels, overwrite=overwrite,
                                        ai_baseline=True, allowed_labels=labelme_io.LABELS)
+
+
+@tool
+def qc_check(pid: str) -> dict:
+    """规则质控（只读，不改文件）：人改完、recycle 之前调用。
+
+    error=JSON 损坏/坐标越界/label 不在词表；warning=没有 shape、病灶过小或过大、两个多边形重叠
+    （相连病灶应人工切开）、几乎重合、标注落在疑似彩色帧上。color_candidates 是**疑似**彩色多普勒帧
+    （按彩色像素占比排序；启发式未经真值验证，只能当提示，是否彩色由人确认）。
+    只查机械可判的规范违例，不判断临床对错，也不保证"没问题=标得对"。
+    """
+    r = qc.qc_patient(patients.safe_pid_dir(ROOT, pid))
+    _log(f"qc_check {pid}: errors={r['n_errors']} warnings={r['n_warnings']}")
+    return r
 
 
 @tool

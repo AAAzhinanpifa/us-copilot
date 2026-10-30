@@ -21,6 +21,9 @@ __pycache__/
 .venv/
 venv/
 
+# ---- 本地记忆（不入库）----
+.workbuddy/
+
 # ---- 编辑器/系统 ----
 .DS_Store
 .idea/
