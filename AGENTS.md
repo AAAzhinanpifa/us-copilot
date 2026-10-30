@@ -28,6 +28,7 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 | P0 修复批次（见 §4） | `[done]` | 2026-10-28 Cursor 完成，`tests/test_p0.py` 22 项全过；遗留见 §4 末尾 |
 | 多 box 多病灶支持 | `[done]` | 2026-10-30 Cursor 完成（模块 1），见 §4.1；`tests/` 共 74 项（+1 项真模型冒烟需 `US_TEST_MEDSAM2=1`） |
 | 账本带符号边界位移 | `[done]` | 2026-10-30 Cursor 完成，见 §4.2；用于验证"MedSAM2 系统性偏小"与后续边界校准实验的前提 |
+| caliper 十字自动检测（自动读框） | `[done]` | 2026-10-30 WorkBuddy 完成：`us_copilot_core/caliper.py`，P001 实测 3/3 命中 0 假阳性；`tests/test_caliper.py` 6 项。遗留缺口'框的来源'就此解决大半：caliper 帧自动读框，无标帧人工给框（定位=自动提取+人确认，漏检失败安全） |
 | Skill 细则更新（规范落地） | `[done]` | 2026-10-30 Cursor 完成（模块 2），见 §4.3；文档层已落地，**agent 对话层的 5 个用例（README）尚未实测** |
 | 不确定性热图（真模型版） | `[todo]` | 当前 infer.py:72-89 是硬编码 stub |
 | 修正回流微调（模型更新） | `[todo]` | 远期；当前飞轮仅统计观测 |
@@ -148,4 +149,5 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - 2026-10-28（Cursor）：§4 P0 批次全部修复（见 §4 末尾"修复落地"与"遗留"）；新增 `us_copilot_core/annotate.py`、`tests/test_p0.py`（`python -m unittest discover -s tests`）；P0-7 已修，README 截图指引改为合成患者。
 - 2026-10-30（Cursor）：模块 1 多病灶预标注完成（§4.1）；label 改为必填且过词表；README / Skill 步骤 2·4 / `references/` 同步；`tests/test_multilesion.py` 新增 26 项，合计 48 项通过。同日：账本 v2 带符号边界位移完成（§4.2），新增 `boundary.py`、`tests/test_boundary.py`（26 项，含三种变异检查），合计 74 项通过。**下一步（排期顺序）**：模块 2 把规范细则写进 Skill（淋巴结/彩色图跳过、边界向外扩、筛选清单）→ 模块 3 人工闭环演示。待决事项仍是：衰减曲线靠什么出现、P001 旧账、数据总量与组内词表。
 - 2026-10-30（Cursor，晚）：模块 2 Skill 细则完成（§4.3）。**下一步**：模块 3 人工闭环演示（合成患者 P002/P003，人记秒数）。
+- 2026-10-30（WorkBuddy）：用户拍板框从 PDF 医生标注图片自动识别 → 新增 `caliper.py`（亮核聚类+标尺带/边缘过滤），P001 参照帧 3 个 caliper 十字全检出、自动组框 (307,170,600,480)；commit f882e48。
 - 2026-10-27（晚）：四份核心文档脱敏扫描通过后入仓 `docs/`（立项 v1.9、实验3-4 设计、实验1 对比报告、创新点审计）；新增本 §5 文档索引。**注意：审核 P0 清单中的 P0-7（README 截图指引含真实数据风险）尚未修复，docs/ 与 README 中"Inspector 截图留档"的指引在修复前一律用合成患者 P002/P003 执行。**
