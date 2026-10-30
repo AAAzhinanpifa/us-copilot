@@ -28,6 +28,7 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 | P0 修复批次（见 §4） | `[done]` | 2026-10-28 Cursor 完成，`tests/test_p0.py` 22 项全过；遗留见 §4 末尾 |
 | 多 box 多病灶支持 | `[done]` | 2026-10-30 Cursor 完成（模块 1），见 §4.1；`tests/` 共 74 项（+1 项真模型冒烟需 `US_TEST_MEDSAM2=1`） |
 | 账本带符号边界位移 | `[done]` | 2026-10-30 Cursor 完成，见 §4.2；用于验证"MedSAM2 系统性偏小"与后续边界校准实验的前提 |
+| 路线B：病灶模板检索（无提示帧排序辅助） | `[done]` | 2026-10-30 WorkBuddy 完成：`us_copilot_core/retrieval.py` + `tests/test_retrieval.py`（5 项）。P001 单病灶：主肿物段排第一（0.60 vs 其他 ≤0.41）；P006 多病灶：每参照帧模板各自锁定各自段（≈0.99）→ **多病灶=每病灶一模板**。产品形态=排序辅助（人从高往低翻），失败安全。已知边界：多病灶患者其余段区分度低 |
 | caliper 十字自动检测（自动读框） | `[done]` | 2026-10-30 WorkBuddy 完成：`us_copilot_core/caliper.py`，P001 实测 3/3 命中 0 假阳性；`tests/test_caliper.py` 6 项。遗留缺口'框的来源'就此解决大半：caliper 帧自动读框，无标帧人工给框（定位=自动提取+人确认，漏检失败安全） |
 | 真实数据扩充 P004–P007 | `[done]` | 2026-10-30 Cursor：桌面 `dataset_tongren/` 另 4 位患者脱敏入库 `data/patients/P004~P007`（37/23/21/23 张），PDF 参照图已提取到各自 `ref/`；见 §4.4 |
 | caliper 检测泛化 | `[blocked]` | 在 P004~P007 上表现不佳（见 §4.4），**需要人看 `data/_qc/` 叠加图给真值后才能调参**，勿盲调 |
@@ -160,6 +161,7 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - 2026-10-28（Cursor）：§4 P0 批次全部修复（见 §4 末尾"修复落地"与"遗留"）；新增 `us_copilot_core/annotate.py`、`tests/test_p0.py`（`python -m unittest discover -s tests`）；P0-7 已修，README 截图指引改为合成患者。
 - 2026-10-30（Cursor）：模块 1 多病灶预标注完成（§4.1）；label 改为必填且过词表；README / Skill 步骤 2·4 / `references/` 同步；`tests/test_multilesion.py` 新增 26 项，合计 48 项通过。同日：账本 v2 带符号边界位移完成（§4.2），新增 `boundary.py`、`tests/test_boundary.py`（26 项，含三种变异检查），合计 74 项通过。**下一步（排期顺序）**：模块 2 把规范细则写进 Skill（淋巴结/彩色图跳过、边界向外扩、筛选清单）→ 模块 3 人工闭环演示。待决事项仍是：衰减曲线靠什么出现、P001 旧账、数据总量与组内词表。
 - 2026-10-30（Cursor，晚）：模块 2 Skill 细则完成（§4.3）。**下一步**：模块 3 人工闭环演示（合成患者 P002/P003，人记秒数）。
+- 2026-10-30（WorkBuddy，深夜）：用户拍板路线B（模板检索无提示帧）→ 新增 `retrieval.py`（build_template/rank_frames/rank_report）；跨机型验证 P001/P005/P006；关键发现：同一分钟=同一扫查目标（文件名时间戳 HHMM 第9-12位），分钟段是实用检索单元。commit 9924b2b。
 - 2026-10-30（WorkBuddy）：用户拍板框从 PDF 医生标注图片自动识别 → 新增 `caliper.py`（亮核聚类+标尺带/边缘过滤），P001 参照帧 3 个 caliper 十字全检出、自动组框 (307,170,600,480)；commit f882e48。
 - 2026-10-30（Cursor，夜）：另 4 位真实患者入库 P004~P007 并提取参照图（§4.4）；发现 caliper 检测器在新数据上不泛化，阻塞于人工真值；发现入仓文档含真实标识符；`tests/test_refs.py` 8 项，合计 104 项通过。
 - 2026-10-27（晚）：四份核心文档脱敏扫描通过后入仓 `docs/`（立项 v1.9、实验3-4 设计、实验1 对比报告、创新点审计）；新增本 §5 文档索引。**注意：审核 P0 清单中的 P0-7（README 截图指引含真实数据风险）尚未修复，docs/ 与 README 中"Inspector 截图留档"的指引在修复前一律用合成患者 P002/P003 执行。**
