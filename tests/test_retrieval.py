@@ -2,7 +2,7 @@
 
 验证点（2026-10-30 三患者实测标定）：
 - P001（单病灶）：09:27 主肿物段排第一，明显与其他段可分；
-- P006（多病灶）：ref_01/ref_02 两个模板各自锁定各自参照段（≈0.99）；
+- P006（多病灶）：扣掉与模板同图的原件后分数近乎平坦，必须报告"没区分度"（旧断言的 0.99 是自匹配，已更正）；
 - 合成反例：空目录、无模板来源、参照帧标记。
 """
 import sys
@@ -41,32 +41,20 @@ class TestRealPatients(unittest.TestCase):
         self.assertGreaterEqual(rep["minutes"][0]["best"] - rep["minutes"][1]["best"],
                                 0.15)
 
-    def test_p006_two_templates_two_segments(self):
-        """P006 多病灶：两个参照帧模板各自锁定各自分钟段。"""
-        if not _have("P006"):
+    def test_p006_has_no_retrieval_signal_once_same_image_is_excluded(self):
+        """P006 多病灶：扣掉与模板同图的原件后，分数近乎平坦——必须如实报告"没区分度"。
+
+        旧版本断言"两个模板各自锁定各自参照段(≈0.99)"，但那 0.99 是原件自己匹配自己，
+        扣除后各分钟段只差 0.0x；因此"多病灶=每病灶一模板"目前没有证据，此测试保护这个结论
+        不被自匹配假象悄悄推翻。若换更好的检索方法使 P006 变得可分，应改掉这条而不是绕过。
+        """
+        if not (_have("P006") and (DATA / "P006/ref/ref_01.jpg").exists()):
             self.skipTest("P006 真实数据不在本机")
-        import cv2
-        from us_copilot_core.caliper import detect_cross_centers
-        expect = {}
-        for ref in ["ref_01", "ref_02"]:
-            rp = DATA / "P006" / "ref" / f"{ref}.jpg"
-            if not rp.exists():
-                continue
-            gray = cv2.imread(str(rp), cv2.IMREAD_GRAYSCALE)
-            centers = detect_cross_centers(gray)
-            if not centers:
-                continue
-            xs = [c[0] for c in centers]
-            ys = [c[1] for c in centers]
-            tpl = build_template(rp, box=(min(xs), min(ys), max(xs), max(ys)))
-            rows = rank_frames(DATA / "P006", tpl)
-            top_frame = max(rows, key=lambda r: r["score"])
-            expect[ref] = top_frame["minute"]
-        # 两个模板各自的最优帧应落在本帧所在段（0.99 级自匹配）
-        for ref, minute in expect.items():
-            rp = DATA / "P006" / "ref" / f"{ref}.jpg"
-            # 参照帧的原图件（同分钟）应就是该分钟段
-            self.assertTrue(minute, f"{ref} 未检索到最优段")
+        from us_copilot_core import annotate
+        r = annotate.suggest_frames(DATA / "P006")
+        self.assertEqual(r["box_source"], "caliper")
+        self.assertEqual(r["n_same_as_ref"], 1)
+        self.assertFalse(r["distinct"])
 
 
 class TestSynthetic(unittest.TestCase):

@@ -79,6 +79,15 @@ class TestToolReferences(unittest.TestCase):
                 self.assertIn(p, SKILL)
         self.assertNotIn("box=", SKILL.replace('"box":', ""), "旧接口 preannotate(box=...) 已删除")
 
+    def test_rank_frames_is_documented_with_its_honest_limits(self):
+        props = set(TOOLS["rank_frames"].get("properties", {}))
+        self.assertEqual(props, {"pid", "ref_image", "box", "top_k"})
+        self.assertIn("us-tools:rank_frames", SKILL)
+        for phrase in ("不是判定", "distinct", "逐帧翻", "确认"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, SKILL)
+        self.assertNotRegex(SKILL, r"rank_frames[^\n]{0,40}(自动标|直接标)")
+
     def test_save_annotation_takes_labels_not_label(self):
         props = set(TOOLS["save_annotation"].get("properties", {}))
         self.assertIn("labels", props)

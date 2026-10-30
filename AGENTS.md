@@ -10,7 +10,7 @@
 ## 0. 项目一句话
 
 US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box prompt，MedSAM2 单帧分割出预标注掩膜 → 转 labelme JSON → 人工在 labelme 修正 → 修正 diff 回收记账 → 飞轮统计（修正量观测）。
-架构：`us_copilot_core/`（纯 core 包）← 单向依赖 ← 适配器（`mcp_server/server.py` 8 工具 / `skill/us-annotate/` / `us_copilot_core/cli.py`）。
+架构：`us_copilot_core/`（纯 core 包）← 单向依赖 ← 适配器（`mcp_server/server.py` 9 工具 / `skill/us-annotate/` / `us_copilot_core/cli.py`）。
 完整依据见 `/Users/zxy/WorkBuddy/2026-10-06-13-05-18/超声标注副驾驶_立项文档.md`（v1.9）。
 
 ---
@@ -23,15 +23,15 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 |---|---|---|
 | MedSAM2 单帧 box prompt 推理 | `[done]` | `us_copilot_core/medsam2_backend.py` 已落盘并实测：掩膜贴肿物、MPS 0.1s/帧；跨帧传播已否决（导出关键帧间隔大，跟飞） |
 | CLI 五命令 + 62 份预标注 JSON | `[done]` | stub 后端全链路；2026-10-28 用修复后的严格 selfcheck 复检 64 份 JSON 全 PASS |
-| MCP 8 工具协议层 | `[done]` | 内存客户端实测 8 工具可发现可调用 |
+| MCP 工具协议层 | `[done]` | 内存客户端实测可发现可调用；2026-10-30 起 9 工具（新增 `rank_frames`） |
 | 标注规范（师兄确认） | `[done]` | **2026-10-26/27 全部定案**，见 §3 |
 | P0 修复批次（见 §4） | `[done]` | 2026-10-28 Cursor 完成，`tests/test_p0.py` 22 项全过；遗留见 §4 末尾 |
 | 多 box 多病灶支持 | `[done]` | 2026-10-30 Cursor 完成（模块 1），见 §4.1；`tests/` 共 74 项（+1 项真模型冒烟需 `US_TEST_MEDSAM2=1`） |
 | 账本带符号边界位移 | `[done]` | 2026-10-30 Cursor 完成，见 §4.2；用于验证"MedSAM2 系统性偏小"与后续边界校准实验的前提 |
-| 路线B：病灶模板检索（无提示帧排序辅助） | `[done]` | 2026-10-30 WorkBuddy 完成：`us_copilot_core/retrieval.py` + `tests/test_retrieval.py`（5 项）。P001 单病灶：主肿物段排第一（0.60 vs 其他 ≤0.41）；P006 多病灶：每参照帧模板各自锁定各自段（≈0.99）→ **多病灶=每病灶一模板**。产品形态=排序辅助（人从高往低翻），失败安全。已知边界：多病灶患者其余段区分度低 |
+| 路线B：病灶模板检索（无提示帧排序辅助） | `[done]` | WorkBuddy 做 `retrieval.py`；Cursor 2026-10-30 接入主链并更正结论，见 §4.5。**P001/P005 有区分度，P006 没有；原\"多病灶=每病灶一模板\"结论不成立（0.99 是自匹配）** |
 | caliper 十字自动检测（自动读框） | `[done]` | 2026-10-30 WorkBuddy 完成：`us_copilot_core/caliper.py`，P001 实测 3/3 命中 0 假阳性；`tests/test_caliper.py` 6 项。遗留缺口'框的来源'就此解决大半：caliper 帧自动读框，无标帧人工给框（定位=自动提取+人确认，漏检失败安全） |
 | 真实数据扩充 P004–P007 | `[done]` | 2026-10-30 Cursor：桌面 `dataset_tongren/` 另 4 位患者脱敏入库 `data/patients/P004~P007`（37/23/21/23 张），PDF 参照图已提取到各自 `ref/`；见 §4.4 |
-| caliper 检测泛化 | `[blocked]` | 在 P004~P007 上表现不佳（见 §4.4），**需要人看 `data/_qc/` 叠加图给真值后才能调参**，勿盲调 |
+| caliper 检测泛化 | `[doing]` | WorkBuddy 350cf31 已改为保守（P005/P006 检出 3~4 个、P004/P007 检出 0，漏检交人给框）；**仍无人工真值**，是否准确未知，见 §4.4/§4.5 |
 | Skill 细则更新（规范落地） | `[done]` | 2026-10-30 Cursor 完成（模块 2），见 §4.3；文档层已落地，**agent 对话层的 5 个用例（README）尚未实测** |
 | 不确定性热图（真模型版） | `[todo]` | 当前 infer.py:72-89 是硬编码 stub |
 | 修正回流微调（模型更新） | `[todo]` | 远期；当前飞轮仅统计观测 |
@@ -140,6 +140,14 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - **核对方式**：`python scripts/caliper_overlay.py` 把检测点画到 `data/_qc/*.png`（含真实影像，仅本机看，禁止截图外传）。**我（agent）没有打开过任何真实影像**，需要人给每张图的真值框后才能标定。
 - **本地 git 里发现真实标识符**：`docs/超声标注副驾驶_立项文档.md`（2 处）与 `README.md`（1 处）含 P001 患者的真实姓名/病历号，已进入提交历史（无 remote，尚未外泄）。**推送到任何远端前必须先清理并重写历史**；处理方式待用户决定。
 
+### 4.5 路线 B 接入主链与结论更正（2026-10-30，Cursor）
+
+- **接入**：`annotate.suggest_frames(patient_dir, ref_image=None, box=None, top_k=None)`（core 编排，不写文件）；CLI `rank <pid> [--image] [--box]`；MCP `rank_frames(pid, ref_image, box, top_k)`；Skill 步骤 2 末尾。框缺省取参照帧 caliper 外接框（`box_source=caliper`），检不出或只有 1 个点 → `ValueError` 请人给框；给的框必须在图内且面积>0。
+- **WorkBuddy 的结论更正**：P006 "每参照帧模板各自锁定各自段(≈0.99)"是**原件自匹配**——参照帧原图在 jpg 文件夹里也有一份，与模板同图分数≈0.99。扣除后 P006 全部分钟段只在 0.62~0.70，最高分−中位数仅 0.03~0.08，**近乎平坦**；因此"多病灶=每病灶一模板"**没有证据**。原测试 `test_p006_two_templates_two_segments` 只断言 `minute` 非空，什么也没验证，已换成真实断言（P006 必须报告 `distinct=False`）。
+- **新增区分度指标**：`retrieval.rank_report` 返回 `gap`（非同图帧最高分−中位数）与 `distinct`（`gap>=0.15`，`DISTINCT_GAP`）。实测 P001 0.24、P005 0.32 → 有明显高分段；P006 → 平坦。**阈值只来自 3 个患者，是经验值**。同图自动识别：分数≥`SAME_IMAGE_SCORE=0.97` 记 `is_ref`，不再依赖调用方传 `ref_names`；返回 `n_same_as_ref`。
+- **仍然没有的**：没有"哪些帧真含病灶"的人工真值，所以**无法回答排序命中率**；P001 的"主肿物段 09:27"来自 WorkBuddy 的人工认定，用 caliper 框当模板时第一名是 09:30（0.65）而 09:27 为 0.56——结果对模板范围敏感。要量化只能让人标出含病灶的帧再算 top-k 命中。
+- **Skill 约束**：只说"外观相似度排序，非判定"；`distinct=false` 必须如实说"没参考价值，逐帧翻"；框要用户确认。守卫在 `test_skill_docs`。
+
 ---
 
 ## 5. 文档索引（Cursor/其他 agent 按需读）
@@ -164,4 +172,5 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - 2026-10-30（WorkBuddy，深夜）：用户拍板路线B（模板检索无提示帧）→ 新增 `retrieval.py`（build_template/rank_frames/rank_report）；跨机型验证 P001/P005/P006；关键发现：同一分钟=同一扫查目标（文件名时间戳 HHMM 第9-12位），分钟段是实用检索单元。commit 9924b2b。
 - 2026-10-30（WorkBuddy）：用户拍板框从 PDF 医生标注图片自动识别 → 新增 `caliper.py`（亮核聚类+标尺带/边缘过滤），P001 参照帧 3 个 caliper 十字全检出、自动组框 (307,170,600,480)；commit f882e48。
 - 2026-10-30（Cursor，夜）：另 4 位真实患者入库 P004~P007 并提取参照图（§4.4）；发现 caliper 检测器在新数据上不泛化，阻塞于人工真值；发现入仓文档含真实标识符；`tests/test_refs.py` 8 项，合计 104 项通过。
+- 2026-10-30（Cursor，夜）：路线 B 接入 core/CLI/MCP/Skill（§4.5）；更正 P006 自匹配结论并补区分度指标；`tests/test_suggest.py` 13 项，全量 123 项通过。
 - 2026-10-27（晚）：四份核心文档脱敏扫描通过后入仓 `docs/`（立项 v1.9、实验3-4 设计、实验1 对比报告、创新点审计）；新增本 §5 文档索引。**注意：审核 P0 清单中的 P0-7（README 截图指引含真实数据风险）尚未修复，docs/ 与 README 中"Inspector 截图留档"的指引在修复前一律用合成患者 P002/P003 执行。**

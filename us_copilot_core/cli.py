@@ -53,7 +53,7 @@ def _parse_lesions(a) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser(prog="us-copilot",
                                  description="超声标注副驾驶（无 agent 路径）")
-    ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "preannotate",
+    ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "rank", "preannotate",
                                     "recycle", "flywheel"])
     ap.add_argument("pid", nargs="?", help="患者编号，如 P001")
     ap.add_argument("--lesion", action="append", metavar="LABEL[:x1,y1,x2,y2]",
@@ -82,6 +82,22 @@ def main() -> None:
             sys.exit(f"✋ {e}")
         print(f"已导出 {len(r['saved'])} 张参照图（报告内嵌图共 {r['n_candidates']} 张，"
               f"按尺寸/宽高比筛掉 {r['n_rejected']} 张）。筛选不看图像内容，请人确认。")
+
+    elif a.cmd == "rank":
+        try:
+            r = annotate.suggest_frames(patients.safe_pid_dir(_root(), a.pid),
+                                        ref_image=a.image,
+                                        box=_parse_box(a.box) if a.box else None)
+        except (ValueError, FileNotFoundError) as e:
+            sys.exit(f"✋ {e}")
+        print(f"模板：{Path(r['ref_image']).name} 框={r['box']}（{r['box_source']}）  "
+              f"共 {r['n_frames']} 帧，同图排除 {r['n_same_as_ref']} 帧")
+        if not r["distinct"]:
+            print(f"⚠️ 区分度不足（最高分−中位数={r['gap']}）：分数近乎平坦，排序没有参考价值，请逐帧人工翻。")
+        print("分钟段（最高分）：" + "  ".join(f"{m['minute']}={m['best']}" for m in r["minutes"][:8]))
+        for f in r["top_frames"]:
+            print(f"  {f['score']:.3f}  {f['minute']}  {f['name']}")
+        print("提示：这只是外观相似度排序，不是'有病灶'的判定。")
 
     elif a.cmd == "preannotate":
         d = patients.safe_pid_dir(_root(), a.pid)

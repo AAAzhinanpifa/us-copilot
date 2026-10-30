@@ -16,7 +16,7 @@ us-copilot/
 │   ├── recycle.py          #   修正回收（diff 记账，内容游标保证幂等）
 │   ├── flywheel.py         #   飞轮统计（L1 衰减 / L2 冷启动）
 │   └── cli.py              #   CLI（组员无 agent 路径）
-├── mcp_server/server.py    # 实验3：us-tools MCP Server（8 个工具）
+├── mcp_server/server.py    # 实验3：us-tools MCP Server（9 个工具）
 ├── skill/us-annotate/      # 实验4：标注 Skill（手册 + 细则 + 自检脚本）
 ├── scripts/                # 脱敏、测试患者生成
 ├── tests/                  # 回归测试（unittest，合成数据）
@@ -104,7 +104,7 @@ WorkBuddy：同样结构写进 `~/.workbuddy/mcp.json` 的 `mcpServers`，然后
 **调用测试（三段式，截图留档——只用合成患者 P002/P003）**：
 ```bash
 npx -y @modelcontextprotocol/inspector   # 浏览器打开 Inspector
-# ① tools/list：应列出 8 个工具
+# ① tools/list：应列出 9 个工具
 # ② 逐工具调用：list_patients → read_report(P003)
 #    → preannotate(P003, lesions=[{"label":"mass"}], overwrite=true)   # stub 可省 box
 #    （list_patients 会列出 P001 的 pid/图数，截图前确认画面里没有其他 P001 信息）

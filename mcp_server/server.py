@@ -80,6 +80,23 @@ def preannotate(pid: str, lesions: list[dict], image: str | None = None,
 
 
 @tool
+def rank_frames(pid: str, ref_image: str | None = None, box: list[float] | None = None,
+                top_k: int = 12) -> dict:
+    """路线 B 排序辅助：以参照帧上的病灶为模板，给该患者其余帧按外观相似度排序，帮人从高往低翻。
+
+    ref_image 缺省=第一张参照帧；box 缺省=自动检出的 caliper 十字外接框（box_source=caliper），
+    检不出会报错，此时请人给 box（原图像素坐标）。不写任何文件。
+    **只是排序，不是判定**：高分≠有病灶，低分也≠没病灶（换切面会低），是否标、是否跳过由人定。
+    distinct=false 表示分数近乎平坦、排序没有参考价值，要如实告诉用户并让人逐帧翻。
+    minutes 是按分钟聚合的分数（同一分钟≈同一扫查目标）；n_same_as_ref 是与模板同图而被排除的帧数。
+    """
+    r = annotate.suggest_frames(patients.safe_pid_dir(ROOT, pid), ref_image=ref_image,
+                                box=box, top_k=top_k)
+    _log(f"rank_frames {pid}: box_source={r['box_source']}, distinct={r['distinct']}, gap={r['gap']}")
+    return r
+
+
+@tool
 def save_annotation(pid: str, image: str,
                     polygons: list[list[list[float]]], labels: list[str],
                     overwrite: bool = False) -> str:
