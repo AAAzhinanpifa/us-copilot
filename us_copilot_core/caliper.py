@@ -24,15 +24,36 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# --- 可调参数（P001 实测标定）---
+# --- 可调参数（P001/P005/P006 实测标定）---
 BRIGHT_THRESH = 200      # 十字中心亮核阈值
 BLOB_AREA = (8, 40)      # 碎片团块面积范围
 BLOB_MAX_WH = 10         # 碎片最大宽高
 CLUSTER_GAP = 12         # 碎片聚类间距
 MIN_FRAGMENTS = 2        # 每簇至少碎片数
 X_MARGIN = (0.08, 0.88)  # 有效 x 范围（比例）
+Y_TOP_MARGIN = 0.10      # 顶部界面栏排除（比例；Aixplorer 顶部图标实测在 y<10%）
 RULER_COVERAGE = 0.3     # 标尺带覆盖率阈值（P001 标尺带实测 0.38，普通行 0.10）
-RULER_SPAN = 0.5         # 标尺带行跨度阈值（比例）
+MIN_ARM_SCORE = 1.0      # 十字清晰度：双强臂评分下限（真值实测 1.25~1.44，噪声 <1.0）
+
+
+def _arm_score(gray, cx, cy) -> float:
+    """十字清晰度评分（v3，2026-10-30 七患者实测标定）。
+
+    中心 16x16 窗内统计水平/垂直/两条对角线方向的亮像素覆盖，
+    取最强的两个方向：真十字两臂主导（1.25~1.44），纹理噪声/文字
+    常为多臂均衡或单臂（<1.0）。不要求中心亮——真实十字中心有暗缝
+    （这正是它断裂成 4 块的原因）。
+    """
+    y0, x0 = cy - 8, cx - 8
+    if y0 < 0 or x0 < 0 or y0 + 16 > gray.shape[0] or x0 + 16 > gray.shape[1]:
+        return 0.0
+    p = (gray[y0:cy + 8, x0:cx + 8] > BRIGHT_THRESH).astype(np.uint8)
+    arms = sorted([p[7:9, :].sum() / 2, p[:, 7:9].sum() / 2,
+                   sum(p[i, i] for i in range(16)),
+                   sum(p[i, 15 - i] for i in range(16))], reverse=True)
+    if arms[0] < 8 or arms[1] < 8:
+        return 0.0
+    return arms[0] / 16 + arms[1] / 16
 
 
 def detect_cross_centers(gray: np.ndarray) -> list[tuple[int, int]]:
@@ -70,6 +91,7 @@ def detect_cross_centers(gray: np.ndarray) -> list[tuple[int, int]]:
             if changed:
                 break
     w_img = gray.shape[1]
+    h_img = gray.shape[0]
     out = []
     for c in clusters:
         if len(c) < MIN_FRAGMENTS:
@@ -79,13 +101,19 @@ def detect_cross_centers(gray: np.ndarray) -> list[tuple[int, int]]:
         cx, cy = round(sum(xs) / len(c)), round(sum(ys) / len(c))
         if not (X_MARGIN[0] * w_img < cx < X_MARGIN[1] * w_img):
             continue
+        # 顶部界面栏排除（Aixplorer 顶部图标实测在 y<10%）
+        if cy < Y_TOP_MARGIN * h_img:
+            continue
+        # 十字清晰度：双强臂主导才算真十字（纹理/文字常为多臂均衡）
+        if _arm_score(gray, cx, cy) < MIN_ARM_SCORE:
+            continue
         # 标尺带剔除：所在 y±6 行亮点覆盖率高且跨度大
         # （P001 实测：标尺带覆盖率 0.38~0.96，普通行 0.10；阈值取 0.3）
         band = hi[max(0, cy - 6):cy + 7, :]
         cols = np.unique(np.where(band > 0)[1])
         if len(cols) > 50:
             span = cols.max() - cols.min()
-            if span > RULER_SPAN * w_img and len(cols) / max(span, 1) > 0.3:
+            if span > 0.5 * w_img and len(cols) / max(span, 1) > RULER_COVERAGE:
                 continue
         out.append((cx, cy))
     return out

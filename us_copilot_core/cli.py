@@ -53,7 +53,7 @@ def _parse_lesions(a) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser(prog="us-copilot",
                                  description="超声标注副驾驶（无 agent 路径）")
-    ap.add_argument("cmd", choices=["patients", "report", "preannotate",
+    ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "preannotate",
                                     "recycle", "flywheel"])
     ap.add_argument("pid", nargs="?", help="患者编号，如 P001")
     ap.add_argument("--lesion", action="append", metavar="LABEL[:x1,y1,x2,y2]",
@@ -73,6 +73,15 @@ def main() -> None:
     elif a.cmd == "report":
         rep = report_mod.read_report(patients.safe_pid_dir(_root(), a.pid), full_text=a.full)
         print(json.dumps(rep, ensure_ascii=False, indent=2))
+
+    elif a.cmd == "extract-refs":
+        try:
+            r = report_mod.extract_ref_images(patients.safe_pid_dir(_root(), a.pid),
+                                              overwrite=a.overwrite)
+        except (FileExistsError, FileNotFoundError) as e:
+            sys.exit(f"✋ {e}")
+        print(f"已导出 {len(r['saved'])} 张参照图（报告内嵌图共 {r['n_candidates']} 张，"
+              f"按尺寸/宽高比筛掉 {r['n_rejected']} 张）。筛选不看图像内容，请人确认。")
 
     elif a.cmd == "preannotate":
         d = patients.safe_pid_dir(_root(), a.pid)
