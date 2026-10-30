@@ -7,7 +7,7 @@
   "version": "5.0.1",
   "flags": {},
   "shapes": [
-    {"label": "lesion", "points": [[x, y], ...],
+    {"label": "mass", "points": [[x, y], ...],
      "shape_type": "polygon", "group_id": null, "flags": {}}
   ],
   "imagePath": "文件名.jpg",
@@ -23,7 +23,8 @@
 2. `points` 至少 3 个点才是合法多边形；
 3. 坐标是**原图像素坐标**，`0 ≤ x < imageWidth`，`0 ≤ y < imageHeight`；
 4. JSON 与图像**同名同目录**（labelme 打开文件夹才能自动加载）；
-5. 多病灶 = 多个 shape，每个病灶独立一个 polygon；
+5. 多病灶 = 多个 shape，每个病灶独立一个 polygon（相连病灶也分开画）；
+   工具写盘时 `label` 只接受 `mass` / `cystic` / `mixed`（`selfcheck.py` 只查非空，不查词表；人手工改 label 时自己守这个词表）；
 6. 人用 labelme 保存会覆盖主 JSON；`_ai_original/` 里的备份不动——那是修正量的"改前"。
 
 ## 常见错法（selfcheck.py 会拦截）

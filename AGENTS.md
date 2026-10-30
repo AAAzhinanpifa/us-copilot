@@ -22,12 +22,13 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 | 任务 | 状态 | 备注 |
 |---|---|---|
 | MedSAM2 单帧 box prompt 推理 | `[done]` | `us_copilot_core/medsam2_backend.py` 已落盘并实测：掩膜贴肿物、MPS 0.1s/帧；跨帧传播已否决（导出关键帧间隔大，跟飞） |
-| CLI 五命令 + 62 份预标注 JSON | `[done]` | stub 后端全链路 + selfcheck PASS（但 selfcheck 有越界漏检缺陷，见 §4 P0-4） |
+| CLI 五命令 + 62 份预标注 JSON | `[done]` | stub 后端全链路；2026-10-28 用修复后的严格 selfcheck 复检 64 份 JSON 全 PASS |
 | MCP 8 工具协议层 | `[done]` | 内存客户端实测 8 工具可发现可调用 |
 | 标注规范（师兄确认） | `[done]` | **2026-10-26/27 全部定案**，见 §3 |
-| P0 修复批次（见 §4） | `[todo]` | **建议 Cursor 承接**：主链闭合 / 自检修复 / 回收幂等 / README 隐私指引 |
-| 多 box 多病灶支持 | `[todo]` | 规范已定（每病灶独立 polygon），MedSAM2 用不同 obj_id，参数扩展 |
-| Skill 细则更新（规范落地） | `[todo]` | label 分类映射 mass/cystic/mixed、相连画两个、淋巴结跳过、彩色图跳过、边界向可疑外缘扩 |
+| P0 修复批次（见 §4） | `[done]` | 2026-10-28 Cursor 完成，`tests/test_p0.py` 22 项全过；遗留见 §4 末尾 |
+| 多 box 多病灶支持 | `[done]` | 2026-10-30 Cursor 完成（模块 1），见 §4.1；`tests/` 共 74 项（+1 项真模型冒烟需 `US_TEST_MEDSAM2=1`） |
+| 账本带符号边界位移 | `[done]` | 2026-10-30 Cursor 完成，见 §4.2；用于验证"MedSAM2 系统性偏小"与后续边界校准实验的前提 |
+| Skill 细则更新（规范落地） | `[done]` | 2026-10-30 Cursor 完成（模块 2），见 §4.3；文档层已落地，**agent 对话层的 5 个用例（README）尚未实测** |
 | 不确定性热图（真模型版） | `[todo]` | 当前 infer.py:72-89 是硬编码 stub |
 | 修正回流微调（模型更新） | `[todo]` | 远期；当前飞轮仅统计观测 |
 
@@ -84,6 +85,48 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 4. **P0-7 隐私指引**：README:78-84 让对 `read_report(P001)` 截图，会打印真实患者信息。修法：截图指引改合成患者；read_report 默认摘要化。
 5. 顺带修（低成本高价值）：后端名白名单（infer.py:39 未知名静默用 stub）；`cv2.imwrite` 返回值检查；P002 无参照在 MCP 侧也会 IndexError（`server.py:64-66`），与 CLI 行为对齐。
 
+**2026-10-28 修复落地（Cursor）——以上 5 项全部 `[done]`**：
+- P0-1：新增 `us_copilot_core/annotate.py::preannotate()`（推理→mask_to_labelme→写前校验→原子保存+AI 基线），CLI/MCP 共用；缺省只处理参照帧；已有 JSON 默认不覆盖；image 必须在患者目录内。
+- P0-4：`labelme_io.validate_labelme()` 与 `selfcheck.check_doc()` 同规则（`0<=x<W`、`0<=y<H`、NaN/非数值/畸形点/空 label 均报错）；`save_annotation` 写前必校验，不合法不落盘。
+- P0-5：`recycle` 用内容游标 `_recycled.json`（基线+当前 shapes 的 sha256）保证幂等；`log_correction` 同步推进游标；**改为扫描所有 `_ai_original/`（含 `ref/`）——此前参照帧的修正永远回收不到**；flywheel 按 ts 排序后取冷启动首笔。
+- P0-7：`read_report` 默认摘要（无 `text`，只给 `text_chars`），`full_text=True` 才回全文；README 截图指引改 P002/P003。实测 P001 摘要不含姓名/住院号/年龄/性别。
+- 顺带修：`US_BACKEND` 白名单；`imwrite` 失败抛 IOError；MCP 无参照报"无参照图"。**新坑**：MCP SDK v2 会把非 `ToolError` 异常的原因藏成 "Error executing tool X"，`server.py` 用 `@tool` 装饰器把 core 的 ValueError/FileExistsError/FileNotFoundError 转成 ToolError，新工具一律用 `@tool` 注册。
+
+**遗留（未动真实数据，需人工决定）**：
+- P001 现有 `_corrections.jsonl` 可能含修复前重复记账的记录；且 P001 没有游标文件，修复后首次 `recycle P001` 会把已记过的修正再记一次。建议首次回收前人工核对/清理该文件（或先删掉旧账重记）。
+- `--overwrite` / `overwrite=True` 会刷新 AI 基线，覆盖前必须先 recycle，否则未回收的人工修正丢失。
+- ~~预标注 label 缺省仍为 `lesion`~~ → 2026-10-30 已改为必须显式给 label 且只接受 `mass/cystic/mixed`（见 §4.1）。**遗留**：P001 上已有的 62 份旧预标注 JSON 是 stub 产物，label 仍为 `lesion`，不符合词表；它们不是真标注，正式标注前应删除重做（删除前先 recycle，避免丢人工修正），不要当成有效数据交付。
+
+### 4.1 模块 1：多病灶预标注（2026-10-30，Cursor）
+
+- 入口：`annotate.preannotate(patient_dir, lesions=[{"label","box"},...], image=None, overwrite=False)`；一个元素一个病灶，各出一个独立 polygon（取该病灶掩膜的最大外轮廓，碎块丢弃并计数）；相连病灶也各画各的。
+- **设计决定（与旧约定不同，勿改回）**：每个病灶**单独推理**（`medsam2_backend.predict_masks`，各自 `init_state`），**不共用 `obj_id`**。理由：多目标共用一个状态时 SAM2 有互斥后处理（`non_overlap`），会把相连病灶互相切掉，而规范要求相连的两个都完整。实测单框结果与旧实现逐像素一致。
+- label 词表常量 `labelme_io.LABELS = ("mass","cystic","mixed")`，**无缺省值**；与组内既有标注词表是否一致仍待师兄确认（冲突时只改这一处）。`selfcheck.py` 只查 label 非空、不查词表（Skill 独立安装，不依赖 core）。
+- box 必须是原图像素坐标且落在 `[0,W]×[0,H]` 内，越界/零面积/x1>x2 直接 `ValueError`（此前越界静默出空掩膜）。
+- 返回 `status`：`saved` 全部出轮廓；`partial` 部分没出（`empty_lesions` 给下标，已写其余的，需人补画）；`empty_mask` 全部没出、不写 JSON。
+- 接口变更（调用方需同步）：CLI 新增可重复 `--lesion 标签:x1,y1,x2,y2`，单病灶简写 `--label X --box ...`；MCP `preannotate(pid, lesions, image, overwrite)`；MCP `save_annotation(pid, image, polygons, labels, overwrite)`（`labels` 与 `polygons` 一一对应、必填、过词表）；core `save_annotation` 新增 `labels` / `allowed_labels`。旧的 `infer.predict_masks` 仍在但主链不再用。
+- 已知局限：掩膜可以比框略微外溢（实测约 4 像素），与"向可疑外缘扩"同向，不处理；`recycle` 的 `px_changed` 对"只改 label 不改形状"为 0，但该帧仍会记一笔修正（有测试）。
+
+### 4.2 账本 v2：带符号的边界位移（2026-10-30，Cursor）
+
+- **做什么**：`_corrections.jsonl` 新记录带 `"v": 2`，除原有 `px_changed/iou/area_ratio/seconds/ts` 外增加 `lesions[]`（逐病灶）与 `displacement_px/displacement_rel/n_matched/n_added/n_deleted/n_skipped_shapes`。新模块 `us_copilot_core/boundary.py`（纯函数）。
+- **定义**：`displacement_px = (人面积 − AI 面积) / ((人周长 + AI 周长)/2)`，**正 = 人向外扩，负 = 向内缩**；对圆的均匀外扩严格等于外扩距离，无像素采样偏差。`displacement_rel` = 除以 AI 等效半径，无量纲，跨分辨率/病灶大小可比。
+- **配对**：AI 多边形与人改后的多边形按 IoU 从高到低贪心一对一配对，`MIN_MATCH_IOU=0.2`；低于它算"删旧+画新"（`deleted`/`added`），**不算修正**，不进偏差统计。label 被人改了会保留 `label_before/label_after`，统计按 `label_after`。顶层 `displacement_*` 是 matched 病灶的简单平均。
+- **汇总**：`flywheel.build_curves` 新增 `boundary_bias.by_label`（n、均值/中位数/标准差、`frac_expanded`、`enough`）。`enough` 需该 label ≥10 个可比病灶（`MIN_LESIONS_FOR_BIAS`，经验值而非统计检验）。`frac_expanded` 接近 0.5 = 没有系统性方向，**此时不该做边界校准**。
+- **兼容**：没有 `v` 的旧记录不参与统计，只计入 `n_records_without_displacement`（P001 现有 1 条属此类）。旧账不会自动补字段；基线与当前 JSON 都在磁盘上，需要时可另写脚本重算，但 `_recycled.json` 游标会阻止 `recycle` 重记，补算必须走脚本、不要清游标。
+- **顺带修**：`labelme_io.shape_polygon` 统一处理矩形（2 点）/圆；此前 `poly_mask` 把人用 labelme 矩形工具画的框当成一条线，`px_changed`/`iou` 会记错。线/点等非面状 shape 跳过并计数。
+- **局限**：位移单位是像素，受分辨率/探头深度影响，跨帧用 `displacement_rel` 更稳；一两帧估不出稳定偏差；人的修正可能被 AI 原稿锚定，位移里含这部分偏差，**不能当作真实边界的度量**；这只是测量，不保证"按均值外扩"一定能降低后续修正量，要靠离线实验验证后才能接进预标注。
+
+### 4.3 Skill 细则落地（2026-10-30，Cursor）
+
+- **做什么**：重写 `skill/us-annotate/SKILL.md`，新增 `references/annotation-spec.md`（label 对照、筛选三问、框的来源、边界约定、话术模板、未定事项），`report-parsing.md` 去掉"传播"叙述。
+- **三条行为约束**：① agent 看不到图（工具只回路径），彩色/淋巴结/哪些病灶可见由**用户回答**，不得猜；② 框由用户给或确认，**不得自己估框**；③ 没框的帧不自动标。
+- **如实披露占位**：`get_uncertain_regions` 目前是占位（`infer.uncertainty_regions` 写死数），Skill 明说"不是模型置信度"，旧的"不确定区域占比 > 40% 就停"规则标为暂时不可用。真实现接入后必须同步改 Skill（`test_skill_docs` 会因 stub 状态与 Skill 说法不一致而变红提醒）。
+- **修了一个文档逻辑漏洞**：旧"分支 A = ref 目录下存在同名 .json"不可靠——`preannotate` 对参照帧也会写 `ref/*.json`，且 `read_report` 不返回该信息。改为：默认按分支 B（仅 caliper 框），A 必须用户明说。
+- **守卫**：`tests/test_skill_docs.py`（16 项）：Skill 引用的 `us-tools:*` 必须在 MCP 真实存在、`preannotate/save_annotation/read_report` 参数名与文档一致、label 等于词表、占位声明与代码一致、相对链接有效；4 种文档漂移的变异检查均能触发失败。
+- **未验证**：README 的 5 个 agent 对话用例（含新增 case-4 不该标的帧、case-5 没有框）依赖真实 agent 运行，**尚未实测**；文档测试只能保证 Skill 与代码不脱节，不能保证 agent 一定照做。
+- **遗留缺口**：框的来源。目前框只能由用户在对话里口述/确认；没有"从 labelme 矩形或报告 caliper 读框"的功能（未做，需先问用户要不要做）。
+
 ---
 
 ## 5. 文档索引（Cursor/其他 agent 按需读）
@@ -102,4 +145,7 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 
 - 2026-10-26：初始化本协作骨架（工作区目录）。
 - 2026-10-27（下午）：规范全部定案（§3）；审核 P0 清单落盘（§4）；`.gitignore` + 完整 `requirements.txt` 建好（us-copilot 主仓库）；本文件改为以主仓库 `/Users/zxy/us-copilot/` 为代码地面真相。
+- 2026-10-28（Cursor）：§4 P0 批次全部修复（见 §4 末尾"修复落地"与"遗留"）；新增 `us_copilot_core/annotate.py`、`tests/test_p0.py`（`python -m unittest discover -s tests`）；P0-7 已修，README 截图指引改为合成患者。
+- 2026-10-30（Cursor）：模块 1 多病灶预标注完成（§4.1）；label 改为必填且过词表；README / Skill 步骤 2·4 / `references/` 同步；`tests/test_multilesion.py` 新增 26 项，合计 48 项通过。同日：账本 v2 带符号边界位移完成（§4.2），新增 `boundary.py`、`tests/test_boundary.py`（26 项，含三种变异检查），合计 74 项通过。**下一步（排期顺序）**：模块 2 把规范细则写进 Skill（淋巴结/彩色图跳过、边界向外扩、筛选清单）→ 模块 3 人工闭环演示。待决事项仍是：衰减曲线靠什么出现、P001 旧账、数据总量与组内词表。
+- 2026-10-30（Cursor，晚）：模块 2 Skill 细则完成（§4.3）。**下一步**：模块 3 人工闭环演示（合成患者 P002/P003，人记秒数）。
 - 2026-10-27（晚）：四份核心文档脱敏扫描通过后入仓 `docs/`（立项 v1.9、实验3-4 设计、实验1 对比报告、创新点审计）；新增本 §5 文档索引。**注意：审核 P0 清单中的 P0-7（README 截图指引含真实数据风险）尚未修复，docs/ 与 README 中"Inspector 截图留档"的指引在修复前一律用合成患者 P002/P003 执行。**

@@ -9,10 +9,14 @@ import cv2
 import numpy as np
 
 _PRED_DIR = "_predictions"
+BACKENDS = ("stub", "medsam2")
 
 
 def get_backend() -> str:
-    return os.environ.get("US_BACKEND", "stub")
+    name = os.environ.get("US_BACKEND", "stub").strip().lower() or "stub"
+    if name not in BACKENDS:
+        raise ValueError(f"未知推理后端 US_BACKEND={name!r}，可选：{', '.join(BACKENDS)}")
+    return name
 
 
 def predict_masks(ref_image: str, patient_dir: str | Path,
@@ -51,7 +55,8 @@ def predict_masks(ref_image: str, patient_dir: str | Path,
         else:
             mask = _stub_mask(w, h)
         mask_path = preds_dir / (img_path.stem + "_mask.png")
-        cv2.imwrite(str(mask_path), (mask * 255).astype(np.uint8))
+        if not cv2.imwrite(str(mask_path), (mask * 255).astype(np.uint8)):
+            raise IOError(f"掩膜写入失败: {mask_path}")
         results.append({
             "image": str(img_path.resolve()),
             "mask_path": str(mask_path.resolve()),
@@ -61,9 +66,47 @@ def predict_masks(ref_image: str, patient_dir: str | Path,
     return results
 
 
-def _stub_mask(w: int, h: int) -> np.ndarray:
-    """stub：图像中下部一个椭圆。仅用于链路验证，不是真实分割。"""
+def predict_lesions(image_path: str | Path, patient_dir: str | Path,
+                    boxes: list[tuple | None]) -> list[str]:
+    """单帧多病灶推理：每个 box 一个病灶，各存一张掩膜 PNG，返回与 boxes 对应的路径列表。
+
+    掩膜存 _predictions/{stem}_lesion{k}.png（k 从 0 起）。medsam2 每个病灶独立推理，
+    相连病灶互不切割。stub 后端给框时画框的内接椭圆，无框时画默认椭圆（仅链路验证）。
+    """
+    backend = get_backend()
+    if backend == "medsam2" and any(b is None for b in boxes):
+        raise ValueError("medsam2 后端每个病灶都需要 box（caliper 框，原坐标 x1,y1,x2,y2）")
+    img_path = Path(image_path)
+    img = cv2.imread(str(img_path))
+    if img is None:
+        raise FileNotFoundError(f"读不到图像: {img_path}")
+    h, w = img.shape[:2]
+    if backend == "medsam2":
+        from .medsam2_backend import predict_masks as _predict
+        masks = _predict(str(img_path), [tuple(b) for b in boxes])
+    else:
+        masks = [_stub_mask(w, h, b) for b in boxes]
+    preds_dir = Path(patient_dir) / _PRED_DIR
+    if not preds_dir.exists():
+        preds_dir.mkdir()
+    paths = []
+    for k, m in enumerate(masks):
+        p = preds_dir / f"{img_path.stem}_lesion{k}.png"
+        if not cv2.imwrite(str(p), (m * 255).astype(np.uint8)):
+            raise IOError(f"掩膜写入失败: {p}")
+        paths.append(str(p.resolve()))
+    return paths
+
+
+def _stub_mask(w: int, h: int, box: tuple | None = None) -> np.ndarray:
+    """stub：给框时画框的内接椭圆，否则图像中下部一个椭圆。仅用于链路验证，不是真实分割。"""
     m = np.zeros((h, w), np.uint8)
+    if box is not None:
+        x1, y1, x2, y2 = box
+        cv2.ellipse(m, (int((x1 + x2) / 2), int((y1 + y2) / 2)),
+                    (max(1, int((x2 - x1) / 2)), max(1, int((y2 - y1) / 2))),
+                    0, 0, 360, 1, -1)
+        return m
     cv2.ellipse(m, (w // 2, int(h * 0.55)), (int(w * 0.18), int(h * 0.14)),
                 8, 0, 360, 1, -1)
     return m

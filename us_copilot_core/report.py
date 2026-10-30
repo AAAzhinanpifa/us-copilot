@@ -13,17 +13,20 @@ def _dedup_lines(text: str) -> str:
     return "\n".join(l for i, l in enumerate(lines) if i == 0 or l != lines[i - 1])
 
 
-def read_report(patient_dir: str | Path) -> dict:
+def read_report(patient_dir: str | Path, full_text: bool = False) -> dict:
     """解析患者 PDF 报告。
 
-    返回：全文、超声所见/诊断分段、参照图路径（ref/ 目录，即传播参照集）、
-    病灶关键词命中。无 PDF 时返回 error=no_pdf。
+    默认只回摘要：超声所见/诊断分段、参照图路径（ref/ 目录，即传播参照集）、
+    病灶关键词命中、全文字数。报告抬头含姓名/病历号等身份信息，
+    full_text=True 才回全文——仅限本机排查，禁止截图或外传。
+    无 PDF 时返回 error=no_pdf。
     """
     d = Path(patient_dir)
     pdf = next(iter(d.glob("*.pdf")), None)
     if pdf is None:
-        return {"text": "", "findings": "", "diagnosis": "", "ref_images": [],
-                "n_pages": 0, "lesion_mentions": [], "error": "no_pdf"}
+        rep = {"findings": "", "diagnosis": "", "ref_images": [],
+               "n_pages": 0, "lesion_mentions": [], "text_chars": 0, "error": "no_pdf"}
+        return {**rep, "text": ""} if full_text else rep
     doc = pymupdf.open(pdf)
     text = _dedup_lines("\n".join(page.get_text() for page in doc))
 
@@ -42,11 +45,12 @@ def read_report(patient_dir: str | Path) -> dict:
             refs += [str(p.resolve()) for p in sorted(ref_dir.glob(pat))]
 
     mentions = sorted({k for k in LESION_KEYWORDS if k in text})
-    return {
-        "text": text.strip(),
+    rep = {
         "findings": findings[:1500],
         "diagnosis": diagnosis[:800],
         "ref_images": refs,
         "n_pages": doc.page_count,
         "lesion_mentions": mentions,
+        "text_chars": len(text.strip()),
     }
+    return {**rep, "text": text.strip()} if full_text else rep

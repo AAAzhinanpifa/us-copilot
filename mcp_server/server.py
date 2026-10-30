@@ -6,17 +6,20 @@
 启动：python mcp_server/server.py（stdio 传输）
 切换推理后端：环境变量 US_BACKEND=stub|medsam2
 """
+import functools
 import os
 import sys
 from pathlib import Path
 
 try:
     from mcp.server import MCPServer as Server        # mcp >= 2.0
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:                                   # mcp 1.x
     from mcp.server.fastmcp import FastMCP as Server
+    from mcp.server.fastmcp.exceptions import ToolError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from us_copilot_core import flywheel, infer, labelme_io, patients  # noqa: E402
+from us_copilot_core import annotate, flywheel, infer, labelme_io, patients  # noqa: E402
 from us_copilot_core import recycle as recycle_mod  # noqa: E402
 from us_copilot_core import report as report_mod  # noqa: E402
 
@@ -31,52 +34,66 @@ def _log(msg: str) -> None:
     print(f"[us-tools] {msg}", file=sys.stderr)
 
 
-@mcp.tool()
+def tool(fn):
+    """注册工具；core 的预期业务错误转成 ToolError（SDK 会把其他异常的原因藏掉，模型就不知道该停手）。"""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (ValueError, FileExistsError, FileNotFoundError) as e:
+            raise ToolError(str(e)) from e
+    return mcp.tool()(wrapper)
+
+
+@tool
 def list_patients(root: str | None = None) -> list[dict]:
     """列出全部患者：pid、图片数、有无报告、参照图数。任何标注任务先调它确认家底。"""
     return patients.list_patients(root or ROOT)
 
 
-@mcp.tool()
-def read_report(pid: str) -> dict:
-    """解析患者 PDF 报告：全文、超声所见/诊断、参照图路径（ref_images 即传播参照集）。"""
-    return report_mod.read_report(patients.safe_pid_dir(ROOT, pid))
+@tool
+def read_report(pid: str, full_text: bool = False) -> dict:
+    """解析患者 PDF 报告摘要：超声所见/诊断、参照图路径（ref_images 即参照集）、病灶关键词。
 
-
-@mcp.tool()
-def preannotate(pid: str, box: list[float] | None = None,
-                image: str | None = None) -> dict:
-    """对单帧生成预标注掩膜（返回掩膜文件路径）。
-
-    medsam2 后端必须给 box=[x1,y1,x2,y2]（报告 caliper 框，原图像素坐标），
-    image 缺省=参照帧。注意：只做单帧分割——导出关键帧间隔大，
-    逐帧传播实测会跟飞（2026-10-21），每张可标注图需各自给框。
-    stub 后端无需 box，用于链路验证。首次推理含模型加载约 5s。
+    full_text=True 才回全文（含患者身份信息，禁止截图/外传），一般不需要。
     """
-    d = patients.safe_pid_dir(ROOT, pid)
-    res = infer.predict_masks(image or _ref_image(d), d,
-                              targets=[image] if image else None,
-                              box=tuple(box) if box else None)
-    _log(f"preannotate {pid}: {len(res)} 张, backend={infer.get_backend()}")
-    return {"predictions": res, "n": len(res), "backend": infer.get_backend()}
+    return report_mod.read_report(patients.safe_pid_dir(ROOT, pid), full_text=full_text)
 
 
-def _ref_image(d) -> str:
-    rep = report_mod.read_report(d)
-    return rep["ref_images"][0]
+@tool
+def preannotate(pid: str, lesions: list[dict], image: str | None = None,
+                overwrite: bool = False) -> dict:
+    """对单帧预标注并直接写成 labelme JSON（含 AI 基线备份），返回 json_path 与逐病灶结果。
+
+    lesions=[{"label": "mass", "box": [x1,y1,x2,y2]}, ...]：一个元素一个病灶，各出一个
+    独立 polygon（相连病灶也各画各的）。label 必须是 mass/cystic/mixed，无缺省值；
+    box 为报告 caliper 框（原图像素坐标），medsam2 后端每个病灶都必须给。
+    image 缺省=参照帧。只做单帧分割——导出关键帧间隔大，逐帧传播实测会跟飞。
+    患者无参照图（n_ref=0）会报错，此时停手问人。已有 JSON 默认不覆盖（可能含人工修正）。
+    status=saved 全部出轮廓；partial 部分没出（empty_lesions 列出，需人补画）；
+    empty_mask 全部没出、未写盘。stub 后端可省 box，仅用于链路验证。首次推理约 5s。
+    """
+    r = annotate.preannotate(patients.safe_pid_dir(ROOT, pid), lesions=lesions,
+                             image=image, overwrite=overwrite)
+    _log(f"preannotate {pid}: {r['status']}, {r['n_shapes']} shapes, backend={r['backend']}")
+    return r
 
 
-@mcp.tool()
+@tool
 def save_annotation(pid: str, image: str,
-                    polygons: list[list[list[float]]],
-                    label: str = "lesion", overwrite: bool = False) -> str:
-    """把多边形存成 labelme JSON（与图像同名同目录）。polygons 为 [[[x,y],...],...]，原图像素坐标。"""
+                    polygons: list[list[list[float]]], labels: list[str],
+                    overwrite: bool = False) -> str:
+    """把多边形存成 labelme JSON（与图像同名同目录）。
+
+    polygons 为 [[[x,y],...],...]，原图像素坐标；labels 与 polygons 一一对应，
+    每个取自 mass/cystic/mixed，无缺省值。
+    """
     return labelme_io.save_annotation(patients.safe_pid_dir(ROOT, pid), image,
-                                       polygons, label=label,
-                                       overwrite=overwrite, ai_baseline=True)
+                                       polygons, labels=labels, overwrite=overwrite,
+                                       ai_baseline=True, allowed_labels=labelme_io.LABELS)
 
 
-@mcp.tool()
+@tool
 def log_correction(pid: str, image: str, before: str, after: str,
                    seconds: float | None = None) -> dict:
     """记录一次人工修正（before/after 为 labelme JSON 路径）。飞轮曲线的唯一数据来源。"""
@@ -84,21 +101,22 @@ def log_correction(pid: str, image: str, before: str, after: str,
                                       image, before, after, seconds)
 
 
-@mcp.tool()
+@tool
 def recycle(pid: str) -> dict:
     """批量回收：diff 该患者 _ai_original/ 与当前 JSON，把人改过的记账入回流库。人确认改完后调用。"""
     return recycle_mod.recycle(patients.safe_pid_dir(ROOT, pid))
 
 
-@mcp.tool()
+@tool
 def get_uncertain_regions(mask_path: str, top_k: int = 3) -> list[dict]:
     """给定掩膜，返回最不确定的前 top_k 个区域（bbox+不确定度）。告诉标注者只需修哪几块。"""
     return infer.uncertainty_regions(mask_path, top_k)
 
 
-@mcp.tool()
+@tool
 def flywheel_report(root: str | None = None) -> dict:
-    """汇总回流库：患者内修正衰减序列（L1）+ 跨患者冷启动序列（L2，每患者第一笔）。"""
+    """汇总回流库：患者内修正衰减序列（L1）+ 跨患者冷启动序列（L2，每患者第一笔）
+    + boundary_bias（按 label 的带符号边界位移：正=人向外扩；enough=false 时样本不足，只能当线索）。"""
     return flywheel.build_curves(root or ROOT)
 
 

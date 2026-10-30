@@ -2,8 +2,9 @@
 
 用法：
   python -m us_copilot_core.cli patients
-  python -m us_copilot_core.cli report P001
-  python -m us_copilot_core.cli preannotate P001
+  python -m us_copilot_core.cli report P001 [--full]
+  python -m us_copilot_core.cli preannotate P001 --lesion mass:x1,y1,x2,y2 [--lesion cystic:...] [--image PATH]
+  python -m us_copilot_core.cli preannotate P001 --label mass --box x1,y1,x2,y2   # 单病灶简写
   python -m us_copilot_core.cli recycle P001
   python -m us_copilot_core.cli flywheel
 """
@@ -13,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import flywheel, infer, labelme_io, patients, recycle as recycle_mod
+from . import annotate, flywheel, labelme_io, patients, recycle as recycle_mod
 from . import report as report_mod
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "patients"
@@ -23,54 +24,76 @@ def _root() -> Path:
     return Path(os.environ.get("US_ROOT", str(ROOT)))
 
 
+def _parse_box(s: str) -> list[float]:
+    try:
+        vals = [float(v) for v in s.split(",")]
+    except ValueError:
+        raise ValueError(f"box 必须是 x1,y1,x2,y2 四个数: {s!r}") from None
+    if len(vals) != 4:
+        raise ValueError(f"box 必须是 x1,y1,x2,y2 四个数: {s!r}")
+    return vals
+
+
+def _parse_lesions(a) -> list[dict]:
+    """--lesion（可重复）与 --box/--label（单病灶简写）二选一。"""
+    if a.lesion and (a.box or a.label):
+        raise ValueError("--lesion 与 --box/--label 不能混用")
+    if a.lesion:
+        out = []
+        for s in a.lesion:
+            label, _, box = s.partition(":")
+            out.append({"label": label.strip(), "box": _parse_box(box) if box else None})
+        return out
+    if a.label is None:
+        raise ValueError("需要指定病灶：--lesion LABEL:x1,y1,x2,y2，或 --label 配 --box"
+                         f"（label 取自 {'/'.join(labelme_io.LABELS)}）")
+    return [{"label": a.label, "box": _parse_box(a.box) if a.box else None}]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="us-copilot",
                                  description="超声标注副驾驶（无 agent 路径）")
     ap.add_argument("cmd", choices=["patients", "report", "preannotate",
                                     "recycle", "flywheel"])
     ap.add_argument("pid", nargs="?", help="患者编号，如 P001")
-    ap.add_argument("--box", help="medsam2 用：caliper 框 x1,y1,x2,y2（原坐标）")
-    ap.add_argument("--image", help="medsam2 用：要分割的图像路径（缺省=参照帧）")
+    ap.add_argument("--lesion", action="append", metavar="LABEL[:x1,y1,x2,y2]",
+                    help="一个病灶，可重复；如 --lesion mass:290,160,800,500 "
+                         f"--lesion cystic:40,30,90,70（label 取自 {'/'.join(labelme_io.LABELS)}）")
+    ap.add_argument("--box", help="单病灶简写：caliper 框 x1,y1,x2,y2，需配 --label")
+    ap.add_argument("--label", help="单病灶简写：label，无缺省值")
+    ap.add_argument("--image", help="要分割的图像路径（缺省=参照帧）")
+    ap.add_argument("--overwrite", action="store_true", help="覆盖已存在的 JSON（先 recycle！）")
+    ap.add_argument("--full", action="store_true",
+                    help="report 输出全文（含患者身份信息，仅限本机，禁止截图）")
     a = ap.parse_args()
 
     if a.cmd == "patients":
         print(json.dumps(patients.list_patients(_root()), ensure_ascii=False, indent=2))
 
     elif a.cmd == "report":
-        rep = report_mod.read_report(patients.safe_pid_dir(_root(), a.pid))
-        rep["text"] = rep["text"][:400] + ("…" if len(rep["text"]) > 400 else "")
+        rep = report_mod.read_report(patients.safe_pid_dir(_root(), a.pid), full_text=a.full)
         print(json.dumps(rep, ensure_ascii=False, indent=2))
 
     elif a.cmd == "preannotate":
-        import cv2
         d = patients.safe_pid_dir(_root(), a.pid)
-        rep = report_mod.read_report(d)
-        if not rep["ref_images"]:
-            sys.exit("✋ 无参照图（n_ref=0）。先确认报告标注形式，不要盲传播。")
-        # medsam2 模式：--box（caliper 框，原坐标），只分割 --image 指定帧（缺省=参照帧）
-        box = None
-        targets = [a.image] if a.image else None
-        if infer.get_backend() == "medsam2":
-            if a.box is None:
-                sys.exit("✋ medsam2 后端需要 --box x1,y1,x2,y2（从报告 caliper 读出）。"
-                         "示例：--box 290,160,800,500")
-            box = tuple(float(v) for v in a.box.split(","))
-        preds = infer.predict_masks(rep["ref_images"][0], d,
-                                    targets=targets, box=box)
-        n_saved = 0
-        for p in preds:
-            m = cv2.imread(p["mask_path"], cv2.IMREAD_GRAYSCALE)
-            doc = labelme_io.mask_to_labelme((m > 0).astype("uint8"), p["image"])
-            polys = [s["points"] for s in doc["shapes"]]
-            if polys:
-                labelme_io.save_annotation(d, p["image"], polys, ai_baseline=True)
-                n_saved += 1
-        print(f"预标注完成：推理 {len(preds)} 张，写入 {n_saved} 个 labelme JSON "
-              f"（backend={infer.get_backend()}）。下一步：labelme 打开该文件夹人工修正。")
+        try:
+            r = annotate.preannotate(d, lesions=_parse_lesions(a), image=a.image,
+                                     overwrite=a.overwrite)
+        except (ValueError, FileExistsError, FileNotFoundError) as e:
+            sys.exit(f"✋ {e}")
+        if r["status"] == "empty_mask":
+            print(f"⚠️ 模型未分出任何轮廓，未写 JSON：{r['image']}（backend={r['backend']}）")
+        else:
+            print(f"预标注完成：{r['json_path']}（{r['n_shapes']} 个多边形，"
+                  f"backend={r['backend']}）。下一步：labelme 打开该文件夹人工修正。")
+            if r["status"] == "partial":
+                miss = ", ".join(f"第{i + 1}个({r['lesions'][i]['label']})" for i in r["empty_lesions"])
+                print(f"⚠️ 以下病灶没分出轮廓，需人工补画：{miss}")
 
     elif a.cmd == "recycle":
         r = recycle_mod.recycle(patients.safe_pid_dir(_root(), a.pid))
-        print(f"回收完成：{r['n']} 条修正已入回流库（_corrections.jsonl）")
+        print(f"回收完成：{r['n']} 条修正已入回流库（_corrections.jsonl），"
+              f"{r.get('n_already_recycled', 0)} 条此前已回收、跳过")
 
     elif a.cmd == "flywheel":
         print(json.dumps(flywheel.build_curves(_root()), ensure_ascii=False, indent=2))

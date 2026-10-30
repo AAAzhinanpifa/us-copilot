@@ -89,34 +89,47 @@ def _to_mask(logits, h, w):
     return _postprocess(m, h, w)
 
 
-def predict_mask(image_path, box, ref_image=None):
-    """单帧 box prompt 分割。
+def predict_masks(image_path, boxes):
+    """单帧多病灶 box prompt 分割：每个 box 一个病灶，返回与 boxes 一一对应的掩膜列表。
 
-    box: 原坐标 (x1, y1, x2, y2)。
-    返回 0/1 uint8 掩膜（原分辨率）。
+    boxes: 原坐标 [(x1, y1, x2, y2), ...]。
+    每个病灶**独立推理**（各自 init_state），不共用 obj_id：多目标共用一个状态时
+    SAM2 有互斥后处理（non_overlap），会把相连病灶互相切掉，而规范要求相连病灶
+    各自完整、各画一个 polygon。图像只读取/预处理一次。
+    返回 [0/1 uint8 掩膜（原分辨率）, ...]。
     """
     import cv2
     import torch
 
     img = cv2.imread(str(image_path))
+    if img is None:
+        raise FileNotFoundError(f"读图失败: {image_path}")
     h, w = img.shape[:2]
     tensor = torch.from_numpy(_load_tensor([str(image_path)]))
 
-    def _run(predictor, device):
-        state = predictor.init_state(tensor, h, w)
-        _, _, logits = predictor.add_new_points_or_box(
-            state, frame_idx=0, obj_id=1,
-            box=torch.tensor(box, dtype=torch.float32),
-        )
-        return _to_mask(logits, h, w)
+    def _run(predictor):
+        out = []
+        for box in boxes:
+            state = predictor.init_state(tensor, h, w)
+            _, _, logits = predictor.add_new_points_or_box(
+                state, frame_idx=0, obj_id=1,
+                box=torch.tensor(box, dtype=torch.float32),
+            )
+            out.append(_to_mask(logits, h, w))
+        return out
 
     predictor, device = _ensure()
     try:
-        return _run(predictor, device)
+        return _run(predictor)
     except Exception:
         if device == "mps":
-            return _run(_device_fallback_cpu(), "cpu")
+            return _run(_device_fallback_cpu())
         raise
+
+
+def predict_mask(image_path, box, ref_image=None):
+    """单帧单病灶 box prompt 分割（predict_masks 的单框便捷封装）。"""
+    return predict_masks(image_path, [box])[0]
 
 
 def propagate_masks(ref_image, box, target_paths):
