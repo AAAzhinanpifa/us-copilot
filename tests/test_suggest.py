@@ -11,7 +11,7 @@ import pymupdf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from us_copilot_core import annotate, retrieval  # noqa: E402
+from us_copilot_core import annotate, reference, retrieval  # noqa: E402
 
 W, H = 320, 240
 BOX = [100, 80, 160, 130]
@@ -110,28 +110,46 @@ class TestSuggestFrames(unittest.TestCase):
         with self.assertRaises(annotate.NoReferenceError):
             annotate.suggest_frames(d, box=BOX)
 
-    def test_no_cross_detected_asks_human_for_box(self):
+    def test_unreviewed_reference_stops_without_detecting(self):
         d, ref = make_patient(self.root)
         add_frames(d, ref)
-        with self.assertRaisesRegex(ValueError, "没检出 caliper 十字.*box"):
+        with mock.patch("us_copilot_core.caliper.detect_caliper_box") as detector:
+            with self.assertRaisesRegex(ValueError, "ref-review"):
+                annotate.suggest_frames(d)
+            detector.assert_not_called()
+
+    def test_roi_only_without_confirmed_groups_stops(self):
+        d, ref = make_patient(self.root)
+        add_frames(d, ref)
+        reference.save_review(d, "ref/ref_01.jpg", selected=True,
+                              roi=[0, 0, W, H], roi_confirmed=True)
+        with self.assertRaisesRegex(ValueError, "每组四点"):
             annotate.suggest_frames(d)
 
-    def test_single_cross_gives_zero_area_box_and_asks_human(self):
+    def test_confirmed_four_point_box_is_used_without_redetection(self):
         d, ref = make_patient(self.root)
         add_frames(d, ref)
-        fake = {"centers": [(50, 50)], "boxes": [(50, 50, 50, 50)], "n": 1}
-        with mock.patch("us_copilot_core.caliper.detect_caliper_box", return_value=fake):
-            with self.assertRaisesRegex(ValueError, "只检出 1 个十字"):
-                annotate.suggest_frames(d)
-
-    def test_caliper_box_is_used_when_available_and_labelled_as_such(self):
-        d, ref = make_patient(self.root)
-        add_frames(d, ref)
-        fake = {"centers": [(100, 80), (160, 130)], "boxes": [tuple(BOX)], "n": 2}
-        with mock.patch("us_copilot_core.caliper.detect_caliper_box", return_value=fake):
+        reference.save_review(d, "ref/ref_01.jpg", selected=True, roi=[0, 0, W, H],
+                              roi_confirmed=True, centers=[[100, 80], [160, 130], [130, 80], [130, 130]],
+                              groups=[[0, 1, 2, 3]], rejected=[], expected_groups=1, boxes_confirmed=True)
+        with mock.patch("us_copilot_core.caliper.detect_caliper_box") as detector:
             r = annotate.suggest_frames(d)
-        self.assertEqual((r["box_source"], r["n_crosses"]), ("caliper", 2))
+            detector.assert_not_called()
+        self.assertEqual((r["box_source"], r["n_crosses"]), ("caliper", 4))
         self.assertEqual(r["box"], [float(v) for v in BOX])
+        self.assertEqual(r["group_id"], "G1")
+
+    def test_multigroup_reference_requires_explicit_group(self):
+        d, ref = make_patient(self.root)
+        add_frames(d, ref)
+        pts = [[100, 80], [160, 130], [130, 80], [130, 130],
+               [180, 100], [220, 100], [180, 140], [220, 140]]
+        reference.save_review(d, "ref/ref_01.jpg", selected=True, roi=[0, 0, W, H],
+                              roi_confirmed=True, centers=pts, groups=[[0,1,2,3], [4,5,6,7]],
+                              rejected=[], expected_groups=2, boxes_confirmed=True)
+        with self.assertRaisesRegex(ValueError, "group_id"):
+            annotate.suggest_frames(d)
+        self.assertEqual(annotate.suggest_frames(d, group_id="G2")["box"], [180.,100.,220.,140.])
 
     def test_bad_given_boxes_are_rejected(self):
         d, ref = make_patient(self.root)

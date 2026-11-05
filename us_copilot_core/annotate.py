@@ -116,22 +116,29 @@ def preannotate(patient_dir: str | Path, lesions: list[dict],
 
 
 def suggest_frames(patient_dir: str | Path, ref_image: str | Path | None = None,
-                   box=None, top_k: int | None = None) -> dict:
+                   box=None, top_k: int | None = None, group_id: str | None = None) -> dict:
     """路线 B：用参照帧上的病灶当模板，给患者其余帧按相似度排序（排序辅助，不写任何文件）。
 
-    box 缺省 = 从参照帧上自动检出的 caliper 十字外接框（``box_source="caliper"``），
-    检不出或只检出一个点（框面积为 0）时抛 ValueError，请人给 box（``box_source="given"``）。
+    box 缺省 = ref-review 人工选图、确认 ROI 和每组四点后的候选框（box_source 为 caliper
+    或 human_corrected）。未完成复核会停止；多组必须明确 group_id（如 G1），不能默认取第一组。
+    人工显式 box 的旧路径不依赖自动检测配置（box_source 为 given）。
     返回 retrieval.rank_report 的汇总，外加 ref_image/box/box_source。
     ``distinct=False`` 表示整体分数近乎平坦，排序没有参考价值，调用方应如实告知并让人逐帧翻。
     高分只表示"外观与参照病灶相似"，不等于有病灶；低分也不等于没有病灶（换了切面会低）。
     """
-    from . import caliper, retrieval
+    from . import reference, retrieval
 
     d = Path(patient_dir).resolve()
-    refs = report_mod.read_report(d)["ref_images"]
-    if not refs:
-        raise NoReferenceError(f"{d.name} 无参照图（n_ref=0）：没有可当模板的病灶帧。")
-    ref = _resolve_image(d, ref_image) if ref_image else Path(refs[0])
+    entry = None
+    if box is None:
+        ref, entry = reference.confirmed_reference(d, ref_image)
+    else:
+        if group_id is not None:
+            raise ValueError("显式 box 与 group_id 不能混用")
+        refs = report_mod.read_report(d)["ref_images"]
+        if not refs:
+            raise NoReferenceError(f"{d.name} 无参照图（n_ref=0）：没有可当模板的病灶帧。")
+        ref = _resolve_image(d, ref_image) if ref_image else Path(refs[0])
     img = cv2.imread(str(ref))
     if img is None:
         raise IOError(f"读图失败: {ref}")
@@ -140,18 +147,19 @@ def suggest_frames(patient_dir: str | Path, ref_image: str | Path | None = None,
         x1, y1, x2, y2 = _check_box(box, w, h, 0)
         source, n_cross = "given", None
     else:
-        det = caliper.detect_caliper_box(ref)
-        n_cross = det["n"]
-        if not det["boxes"]:
-            raise ValueError(f"{ref.name} 上没检出 caliper 十字，请人给 box=[x1,y1,x2,y2]（原图像素坐标）")
-        try:
-            x1, y1, x2, y2 = _check_box(det["boxes"][0], w, h, 0)
-        except ValueError:
-            raise ValueError(f"{ref.name} 上只检出 {n_cross} 个十字，拼不出有面积的框，"
-                             "请人给 box=[x1,y1,x2,y2]（原图像素坐标）") from None
-        source = "caliper"
+        groups = entry["groups"]
+        if group_id is None and len(groups) != 1:
+            raise ValueError("该参照图有多组测量，请明确 group_id（例如 G1），不默认合并或取首组")
+        chosen = next((g for g in groups if g["id"] == group_id), None) if group_id else groups[0]
+        if chosen is None:
+            raise ValueError(f"没有已确认的测量组 {group_id}")
+        x1, y1, x2, y2 = _check_box(chosen["box"], w, h, 0)
+        group_id = chosen["id"]
+        source = "caliper" if entry["point_source"] == "machine" else "human_corrected"
+        n_cross = len(chosen["points"])
     tpl = retrieval.build_template(ref, box=(x1, y1, x2, y2))
     rows = retrieval.rank_frames(d, tpl, ref_names={ref.name})
     rep = retrieval.rank_report(rows, top_k=top_k or retrieval.DEFAULT_TOP_K)
     return {**rep, "ref_image": str(ref), "box": [x1, y1, x2, y2],
-            "box_source": source, "n_crosses": n_cross}
+            "box_source": source, "n_crosses": n_cross, "group_id": group_id,
+            "box_confirmed": entry is not None or box is not None}

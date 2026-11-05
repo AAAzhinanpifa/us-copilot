@@ -53,15 +53,17 @@ def _parse_lesions(a) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser(prog="us-copilot",
                                  description="超声标注副驾驶（无 agent 路径）")
-    ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "rank", "preannotate",
-                                    "qc", "recycle", "flywheel"])
+    ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "ref-review", "caliper-auto",
+                                    "rank", "preannotate", "qc", "recycle", "flywheel"])
     ap.add_argument("pid", nargs="?", help="患者编号，如 P001")
     ap.add_argument("--lesion", action="append", metavar="LABEL[:x1,y1,x2,y2]",
                     help="一个病灶，可重复；如 --lesion mass:290,160,800,500 "
                          f"--lesion cystic:40,30,90,70（label 取自 {'/'.join(labelme_io.LABELS)}）")
     ap.add_argument("--box", help="单病灶简写：caliper 框 x1,y1,x2,y2，需配 --label")
     ap.add_argument("--label", help="单病灶简写：label，无缺省值")
-    ap.add_argument("--image", help="要分割的图像路径（缺省=参照帧）")
+    ap.add_argument("--image", help="要分割或排序的图像路径（缺省=参照帧）")
+    ap.add_argument("--group", help="rank 使用的已确认测量组，如 G1；多组时必填")
+    ap.add_argument("--port", type=int, default=8765, help="ref-review 本机端口")
     ap.add_argument("--overwrite", action="store_true", help="覆盖已存在的 JSON（先 recycle！）")
     ap.add_argument("--full", action="store_true",
                     help="report 输出全文（含患者身份信息，仅限本机，禁止截图）")
@@ -78,16 +80,25 @@ def main() -> None:
         try:
             r = report_mod.extract_ref_images(patients.safe_pid_dir(_root(), a.pid),
                                               overwrite=a.overwrite)
-        except (FileExistsError, FileNotFoundError) as e:
-            sys.exit(f"✋ {e}")
-        print(f"已导出 {len(r['saved'])} 张参照图（报告内嵌图共 {r['n_candidates']} 张，"
-              f"按尺寸/宽高比筛掉 {r['n_rejected']} 张）。筛选不看图像内容，请人确认。")
+        except (ValueError, FileExistsError, FileNotFoundError) as e:
+            sys.exit(str(e))
+        print(f"已导出 {len(r['saved'])} 张待选候选图，未自动确认参照。"
+              "下一步运行 ref-review 人工选图、确认区域和每组四点。")
+
+    elif a.cmd == "ref-review":
+        patients.safe_pid_dir(_root(), a.pid)
+        from scripts.ref_review import main as review_main
+        review_main(_root(), [a.pid], a.port)
+
+    elif a.cmd == "caliper-auto":
+        from scripts.caliper_auto_batch import main as auto_main
+        auto_main([a.pid] if a.pid else [])
 
     elif a.cmd == "rank":
         try:
             r = annotate.suggest_frames(patients.safe_pid_dir(_root(), a.pid),
                                         ref_image=a.image,
-                                        box=_parse_box(a.box) if a.box else None)
+                                        box=_parse_box(a.box) if a.box else None, group_id=a.group)
         except (ValueError, FileNotFoundError) as e:
             sys.exit(f"✋ {e}")
         print(f"模板：{Path(r['ref_image']).name} 框={r['box']}（{r['box_source']}）  "

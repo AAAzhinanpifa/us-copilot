@@ -5,6 +5,7 @@
 - P006（多病灶）：扣掉与模板同图的原件后分数近乎平坦，必须报告"没区分度"（旧断言的 0.99 是自匹配，已更正）；
 - 合成反例：空目录、无模板来源、参照帧标记。
 """
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -24,6 +25,7 @@ def _have(pid: str) -> bool:
     return (DATA / pid).exists()
 
 
+@unittest.skipUnless(os.environ.get("US_TEST_REAL_DATA") == "1", "真实数据测试需显式 US_TEST_REAL_DATA=1")
 class TestRealPatients(unittest.TestCase):
     """真实患者检索行为（数据不在本机时跳过）。"""
 
@@ -51,6 +53,8 @@ class TestRealPatients(unittest.TestCase):
         if not (_have("P006") and (DATA / "P006/ref/ref_01.jpg").exists()):
             self.skipTest("P006 真实数据不在本机")
         from us_copilot_core import annotate
+        if not (DATA / "P006/_ref_review.json").exists():
+            self.skipTest("P006 尚未完成人工选图/ROI/四点组确认")
         r = annotate.suggest_frames(DATA / "P006")
         self.assertEqual(r["box_source"], "caliper")
         self.assertEqual(r["n_same_as_ref"], 1)

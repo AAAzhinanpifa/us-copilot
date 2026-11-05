@@ -19,10 +19,12 @@ models/
 __pycache__/
 *.pyc
 .venv/
+.venv-vlm/
 venv/
 
 # ---- 本地记忆（不入库）----
 .workbuddy/
+.workbuddy-ai/
 
 # ---- 编辑器/系统 ----
 .DS_Store

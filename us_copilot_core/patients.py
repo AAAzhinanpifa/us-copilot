@@ -11,11 +11,8 @@ def list_patients(root: str | Path) -> list[dict]:
             continue
         jpgs = sorted(d.glob("*.jpg")) + sorted(d.glob("*.png"))
         report = next(iter(d.glob("*.pdf")), None)
-        ref_dir = d / "ref"
-        refs = []
-        if ref_dir.exists():
-            for pat in ("*.png", "*.jpg"):
-                refs += sorted(ref_dir.glob(pat))
+        from . import reference
+        refs = reference.reference_images(d)
         out.append({
             "pid": d.name,
             "n_images": len(jpgs),
@@ -29,8 +26,10 @@ def list_patients(root: str | Path) -> list[dict]:
 def safe_pid_dir(root: str | Path, pid: str) -> Path:
     """解析 pid 并防路径穿越。"""
     root_r = Path(root).expanduser().resolve()
+    if not isinstance(pid, str) or not pid or Path(pid).name != pid or pid in (".", ".."):
+        raise ValueError("pid 必须是患者目录名")
     d = (root_r / pid).resolve()
-    if not str(d).startswith(str(root_r)):
+    if not d.is_relative_to(root_r) or d == root_r:
         raise ValueError(f"pid 越界: {pid}")
     if not d.is_dir():
         raise FileNotFoundError(f"患者不存在: {pid}")

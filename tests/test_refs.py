@@ -40,15 +40,16 @@ class TestExtractRefs(unittest.TestCase):
     def tearDown(self):
         self._t.cleanup()
 
-    def test_keeps_only_43_frames_and_drops_logo_and_square(self):
+    def test_exports_all_shapes_as_unconfirmed_candidates(self):
         # 真实报告的构成：logo / 两张 4:3 帧 / 640x640 方图
         make_pdf(self.d / "report.pdf", [(100, 55), (1024, 768), (1080, 810), (640, 640)])
         r = report.extract_ref_images(self.d)
-        self.assertEqual(len(r["saved"]), 2)
-        self.assertEqual((r["n_candidates"], r["n_rejected"]), (4, 2))
+        self.assertEqual(len(r["saved"]), 4)
+        self.assertEqual((r["n_candidates"], r["n_rejected"]), (4, 0))
         sizes = [cv2.imread(p).shape[1::-1] for p in r["saved"]]
-        self.assertEqual(sizes, [(1024, 768), (1080, 810)])
-        self.assertEqual([Path(p).name for p in r["saved"]], ["ref_01.jpg", "ref_02.jpg"])
+        self.assertEqual(sizes, [(100, 55), (1024, 768), (1080, 810), (640, 640)])
+        self.assertTrue(all(Path(p).parent.name == "_ref_candidates" for p in r["saved"]))
+        self.assertEqual(report.read_report(self.d)["ref_images"], [])
 
     def test_pixels_are_not_reencoded(self):
         make_pdf(self.d / "report.pdf", [(1024, 768)])
@@ -59,6 +60,10 @@ class TestExtractRefs(unittest.TestCase):
         make_pdf(self.d / "report.pdf", [(1024, 768)])
         self.assertEqual(report.read_report(self.d)["ref_images"], [])
         report.extract_ref_images(self.d)
+        self.assertEqual(report.read_report(self.d)["ref_images"], [])
+        from us_copilot_core import reference
+        p = reference.candidate_images(self.d)[0]["image"]
+        reference.save_review(self.d, p, selected=True)
         self.assertEqual(len(report.read_report(self.d)["ref_images"]), 1)
 
     def test_refuses_to_clobber_existing_refs(self):
@@ -66,18 +71,18 @@ class TestExtractRefs(unittest.TestCase):
         (self.d / "ref").mkdir()
         hand = self.d / "ref" / "ref_01.jpg"
         hand.write_bytes(b"hand-made")
-        with self.assertRaises(FileExistsError):
-            report.extract_ref_images(self.d)
+        report.extract_ref_images(self.d)
         self.assertEqual(hand.read_bytes(), b"hand-made")
-        report.extract_ref_images(self.d, overwrite=True)
-        self.assertNotEqual(hand.read_bytes(), b"hand-made")
+        with self.assertRaisesRegex(ValueError, "不覆盖"):
+            report.extract_ref_images(self.d, overwrite=True)
+        self.assertEqual(hand.read_bytes(), b"hand-made")
 
     def test_no_pdf_and_no_candidates(self):
         with self.assertRaises(FileNotFoundError):
             report.extract_ref_images(self.d)
         make_pdf(self.d / "report.pdf", [(100, 55), (640, 640)])
         r = report.extract_ref_images(self.d)
-        self.assertEqual(r["saved"], [])          # 没有候选就如实返回 0 张，不乱凑
+        self.assertEqual(len(r["saved"]), 2)      # 小图/方图由人判断，不按尺寸猜内容
 
 
 class TestDeidentify(unittest.TestCase):

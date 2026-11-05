@@ -81,12 +81,21 @@ class TestToolReferences(unittest.TestCase):
 
     def test_rank_frames_is_documented_with_its_honest_limits(self):
         props = set(TOOLS["rank_frames"].get("properties", {}))
-        self.assertEqual(props, {"pid", "ref_image", "box", "top_k"})
+        self.assertEqual(props, {"pid", "ref_image", "box", "top_k", "group_id"})
         self.assertIn("us-tools:rank_frames", SKILL)
+        self.assertIn("group_id", SKILL)
         for phrase in ("不是判定", "distinct", "逐帧翻", "确认"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, SKILL)
         self.assertNotRegex(SKILL, r"rank_frames[^\n]{0,40}(自动标|直接标)")
+
+    def test_auto_caliper_status_machine_is_documented(self):
+        self.assertIn("caliper_auto_screen", TOOLS)
+        for phrase in ("machine_auto", "needs_review", "not_selected"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, SKILL)
+        self.assertIn("confirmation_source=machine_auto", SKILL)
+        self.assertRegex(SKILL, r"不是.{0,6}确定无医生提示")
 
     def test_qc_check_is_documented_and_runs_before_recycle(self):
         self.assertEqual(set(TOOLS["qc_check"].get("properties", {})), {"pid"})

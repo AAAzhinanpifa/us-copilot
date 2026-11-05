@@ -19,7 +19,7 @@ except ImportError:                                   # mcp 1.x
     from mcp.server.fastmcp.exceptions import ToolError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from us_copilot_core import annotate, flywheel, infer, labelme_io, patients, qc  # noqa: E402
+from us_copilot_core import annotate, flywheel, infer, labelme_io, patients, qc, reference  # noqa: E402
 from us_copilot_core import recycle as recycle_mod  # noqa: E402
 from us_copilot_core import report as report_mod  # noqa: E402
 
@@ -81,17 +81,19 @@ def preannotate(pid: str, lesions: list[dict], image: str | None = None,
 
 @tool
 def rank_frames(pid: str, ref_image: str | None = None, box: list[float] | None = None,
-                top_k: int = 12) -> dict:
+                top_k: int = 12, group_id: str | None = None) -> dict:
     """路线 B 排序辅助：以参照帧上的病灶为模板，给该患者其余帧按外观相似度排序，帮人从高往低翻。
 
-    ref_image 缺省=第一张参照帧；box 缺省=自动检出的 caliper 十字外接框（box_source=caliper），
-    检不出会报错，此时请人给 box（原图像素坐标）。不写任何文件。
+    box 缺省必须先本机 ref-review：人工选提示图、确认超声有效区域及每组四点。
+    多张已选图要指定 ref_image，多测量组要指定 group_id（如 G1）。未确认不自动检测或拼框。
+    box_source=caliper 为人工确认的机器点框，human_corrected 表示人改点；均不是独立真值。
+    人工显式 box（原图像素坐标）可独立使用。不写任何文件。
     **只是排序，不是判定**：高分≠有病灶，低分也≠没病灶（换切面会低），是否标、是否跳过由人定。
     distinct=false 表示分数近乎平坦、排序没有参考价值，要如实告诉用户并让人逐帧翻。
     minutes 是按分钟聚合的分数（同一分钟≈同一扫查目标）；n_same_as_ref 是与模板同图而被排除的帧数。
     """
     r = annotate.suggest_frames(patients.safe_pid_dir(ROOT, pid), ref_image=ref_image,
-                                box=box, top_k=top_k)
+                                box=box, top_k=top_k, group_id=group_id)
     _log(f"rank_frames {pid}: box_source={r['box_source']}, distinct={r['distinct']}, gap={r['gap']}")
     return r
 
@@ -108,6 +110,20 @@ def save_annotation(pid: str, image: str,
     return labelme_io.save_annotation(patients.safe_pid_dir(ROOT, pid), image,
                                        polygons, labels=labels, overwrite=overwrite,
                                        ai_baseline=True, allowed_labels=labelme_io.LABELS)
+
+
+@tool
+def caliper_auto_screen(pid: str, extract: bool = True) -> dict:
+    """PDF 候选图自动选图/选框（只读评估，不写人工确认字段，不覆盖标注）。
+
+    返回每张图 status=machine_auto|needs_review|not_selected 与框/点/原因。
+    machine_auto 的 confirmation_source 仅为机器通过，不是人工已确认，也不是独立真值。
+    not_selected=未检出，不是确定无医生提示。阈值未校准。大批量交付请用本机 CLI caliper-auto。
+    """
+    r = reference.auto_process_patient(patients.safe_pid_dir(ROOT, pid), extract=extract)
+    _log(f"caliper_auto_screen {pid}: {r['counts']}")
+    # 不回传整图像素；结果已含路径与坐标。
+    return r
 
 
 @tool

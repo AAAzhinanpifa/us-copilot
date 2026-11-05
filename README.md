@@ -16,7 +16,7 @@ us-copilot/
 │   ├── recycle.py          #   修正回收（diff 记账，内容游标保证幂等）
 │   ├── flywheel.py         #   飞轮统计（L1 衰减 / L2 冷启动）
 │   └── cli.py              #   CLI（组员无 agent 路径）
-├── mcp_server/server.py    # 实验3：us-tools MCP Server（10 个工具）
+├── mcp_server/server.py    # 实验3：us-tools MCP Server（11 个工具）
 ├── skill/us-annotate/      # 实验4：标注 Skill（手册 + 细则 + 自检脚本）
 ├── scripts/                # 脱敏、测试患者生成
 ├── tests/                  # 回归测试（unittest，合成数据）
@@ -41,6 +41,18 @@ cp "<源>/20220620092716470(患者姓名).jpg" data/patients/P001/ref/ref_01.jpg
 # 合成测试患者 P002（无参照）/ P003（报告与参照不符）
 $PY scripts/make_test_patients.py
 ```
+
+## 医生提示图自动筛选（本机）
+
+```bash
+$PY -m us_copilot_core.cli extract-refs P001   # 导出 PDF 全部嵌入图到 _ref_candidates/（不按宽高比淘汰）
+$PY -m us_copilot_core.cli caliper-auto        # 五患者默认批量；或 caliper-auto P001
+$PY scripts/ref_review.py P001 --port 8765     # 人工复核异常/不确定（仅 127.0.0.1）
+```
+
+自动结果在 `data/_qc/caliper_auto_v1/run_*/`（不覆盖旧运行）。状态：`machine_auto` / `needs_review` / `not_selected`。
+`machine_auto` 的 confirmation_source 只表示机器通过，**不是人工确认，也不是独立真值**；未检出是暂不入选，不是确定无医生提示。
+入口：`data/_qc/caliper_auto_v1/LATEST.txt` → 该次 `summary.json` 与各患者 `index.html`。禁止提交/上传真实影像。
 
 ## 回归测试
 
@@ -104,7 +116,7 @@ WorkBuddy：同样结构写进 `~/.workbuddy/mcp.json` 的 `mcpServers`，然后
 **调用测试（三段式，截图留档——只用合成患者 P002/P003）**：
 ```bash
 npx -y @modelcontextprotocol/inspector   # 浏览器打开 Inspector
-# ① tools/list：应列出 10 个工具
+# ① tools/list：应列出 11 个工具
 # ② 逐工具调用：list_patients → read_report(P003)
 #    → preannotate(P003, lesions=[{"label":"mass"}], overwrite=true)   # stub 可省 box
 #    （list_patients 会列出 P001 的 pid/图数，截图前确认画面里没有其他 P001 信息）
@@ -133,6 +145,53 @@ cp -r skill/us-annotate ~/.claude/skills/
 另有自动化的文档守卫 `tests/test_skill_docs.py`：Skill 里引用的工具/参数必须在 MCP 里真实存在，label 必须等于词表，
 占位实现（`get_uncertain_regions`）必须被如实声明为占位。改了 core 或 MCP 接口后若它变红，说明 Skill 该同步了。
 上面 5 个用例本身依赖真实 agent 对话，仍需人工跑，尚未实测。
+
+## 本机视觉语言模型（独立环境，2026-11-03）
+
+已下载 `mlx-community/Qwen3-VL-4B-Instruct-4bit`，固定 revision
+`2fd8dacbdb8f1e54b8c005f081ec5bf79c56376b`。环境在 `.venv-vlm/`，
+权重在 `models/Qwen3-VL-4B-Instruct-4bit/`；二者均被 gitignore 排除。
+环境使用 Python 3.13.12、mlx-vlm 0.7.11、mlx 0.32.4、transformers 5.22.1，
+与现有 MedSAM2 环境分离；完整版本与权重校验见模型目录的
+`environment.freeze.txt`、`deployment.json`。
+
+```bash
+# 合成图离线冒烟，不打开真实患者，不训练、不启动 MedSAM2
+/Users/zxy/us-copilot/.venv-vlm/bin/python -B \
+  /Users/zxy/us-copilot/scripts/vlm_local.py --smoke
+```
+
+入口固定离线模式、只接受本机图像，不下载模型、不执行模型输出。
+`--image` 需同时给 `--prompt`；`--output` 只写新 JSON、父目录需存在。
+此入口仅保存未经复核的模型文本，**尚无ROI/点位/分组/框校验，也未接入主链自动通过**。
+真实数据输出仅留本机，不截图/上传，不能把结果当独立真值。
+
+同一批已有人工点的 10 张超声图，可用下面的脚本各问一次整图和一次 2 倍放大。
+提示不写标记个数。Qwen3-VL 输出的是 0–1000 网格，脚本再换回像素。
+需要本机 Metal，用 `.venv-vlm` 而不是 MedSAM2 的 Python。
+
+```bash
+/Users/zxy/us-copilot/.venv-vlm/bin/python -B \
+  /Users/zxy/us-copilot/scripts/vlm_point_probe.py
+```
+
+2026-11-04 的结果在 `data/_qc/vlm_probe/run_20261104_213023/`。人工 32 个点里，
+现有规则对上 20、漏 12、多 4；千问两路合并对上 13、漏 19、多 11。
+同日把提示改成「位置落在矩形或平行四边形的角或边中点，叉和加号可同组，不写个数」，
+结果在 `data/_qc/vlm_probe/run_20261104_220907/`。放大图对上 18、漏 14、多 11。
+同日另部署 `Ssdaizi/Qwen3-VL-2B-Sono`（本机 4-bit，目录 `models/Qwen3-VL-2B-Sono-4bit/`），
+用同一提示跑这 10 张，结果 `data/_qc/vlm_probe/run_20261104_225702/`：对上 0、漏 32、多 1。
+另外三份只完成合成图加载、还没跑这 10 张：`models/Qwen3.5-4B-MLX-4bit/`、
+`models/Qwen3-VL-8B-Instruct-4bit/`、`models/GLM-4.6V-Flash-4bit/`。
+这是这 10 张的逐点计数，不是准确率，也没有接入自动通过。
+
+合成图两次输出均为4个青色加号，第二次加载约1.31s、生成约3.76s、
+MLX峰值约3.66GB（不是整进程总内存）。只证明模型能执行合成推理，不证明超声准确度。
+**执行环境阻塞**：推理虽写出结果，但 WorkBuddy 沙箱拦截 Python 临时文件与 Metal 缓存
+清理，命令返回失败；申请沙箱外执行后仍被拦，不能称完整运行验收通过。
+有遗留临时文件及 `.git/index.lock` 清理警告，未强行删除。
+需检查执行权限/隔离配置或在正常本机终端完成干净冒烟后，再启动真实候选对照。
+新增入口保护规则测试10项已通过；本轮未重跑全量回归，未处理五患者。
 
 ## 推理后端切换
 

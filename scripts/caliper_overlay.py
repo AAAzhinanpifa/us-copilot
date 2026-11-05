@@ -1,6 +1,7 @@
 """把 caliper 检测结果画在参照图上，供人在本机肉眼核对（检测器是否命中/误检）。
 
 用法：python scripts/caliper_overlay.py P004 P005 ...
+先用 ref-review 人工选提示图并确认 ROI；未完成的图不检测。
 输出：data/_qc/<pid>_<图名>.png（data/ 在 .gitignore 里，含真实影像，禁止截图/外传）。
 十字中心画红圈+编号，候选框画绿框。只用于调参核对，不参与标注流程。
 """
@@ -11,7 +12,7 @@ import cv2
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from us_copilot_core import caliper  # noqa: E402
+from us_copilot_core import reference  # noqa: E402
 
 
 def main(pids: list[str]) -> None:
@@ -19,9 +20,17 @@ def main(pids: list[str]) -> None:
     if not out_dir.exists():
         out_dir.mkdir()
     for pid in pids:
-        for f in sorted((ROOT / "data" / "patients" / pid / "ref").glob("*.jpg")):
+        patient_dir = ROOT / "data" / "patients" / pid
+        states = reference.load_review(patient_dir)["images"]
+        for name, state in states.items():
+            if state.get("selected") is not True or state.get("roi_confirmed") is not True:
+                continue
+            f = reference.resolve_image(patient_dir, name)
+            if state.get("sha256") != reference._digest(f):
+                raise ValueError("图像变化，旧区域确认已失效，请先 ref-review")
             img = cv2.imread(str(f))
-            r = caliper.detect_caliper_box(f)
+            r = reference.detect_review(patient_dir, name, selected=True,
+                                        roi=state["roi"], roi_confirmed=True)
             for i, (cx, cy) in enumerate(r["centers"], 1):
                 cv2.circle(img, (cx, cy), 14, (0, 0, 255), 2)
                 cv2.putText(img, str(i), (cx + 16, cy - 8), cv2.FONT_HERSHEY_SIMPLEX,
