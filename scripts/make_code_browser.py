@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 GROUPS = [
     ("us_copilot_core", "核心层 core（纯函数，不知道适配器存在）", [".py"]),
-    ("mcp_server", "适配器 MCP（12 个工具）", [".py"]),
+    ("mcp_server", "适配器 MCP（11 个工具）", [".py"]),
     ("skill", "适配器 Skill（手册 + 细则 + 自检）", [".md", ".py"]),
     ("scripts", "工具脚本", [".py"]),
     ("tests", "回归测试（合成数据，不碰真实影像）", [".py"]),
