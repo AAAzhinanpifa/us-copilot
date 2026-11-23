@@ -6,6 +6,7 @@
   python -m us_copilot_core.cli preannotate P001 --lesion mass:x1,y1,x2,y2 [--lesion cystic:...] [--image PATH]
   python -m us_copilot_core.cli preannotate P001 --label mass --box x1,y1,x2,y2   # 单病灶简写
   python -m us_copilot_core.cli folder-pipeline FOLDER [FOLDER...] [--label mass] [--segment] [--out DIR]
+  python -m us_copilot_core.cli folder-segment REPORT_JSON --label mass [--allow-external-write]
   python -m us_copilot_core.cli recycle P001
   python -m us_copilot_core.cli flywheel
 """
@@ -55,7 +56,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="us-copilot",
                                  description="超声标注副驾驶（无 agent 路径）")
     ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "ref-review", "caliper-auto",
-                                    "rank", "preannotate", "folder-pipeline", "qc", "recycle",
+                                    "rank", "preannotate", "folder-pipeline", "folder-segment", "qc", "recycle",
                                     "flywheel"])
     ap.add_argument("pid", nargs="?", help="患者编号（folder-pipeline 为第一个文件夹路径）")
     ap.add_argument("extra", nargs="*", help="folder-pipeline 的其余文件夹路径")
@@ -159,6 +160,20 @@ def main() -> None:
             print(f"⚠️ {f['folder']} 失败：{f['error']}")
         print(f"总报告：{total['report_path']}")
         print("提示：机器候选未经真值验证；两标记保持 pending 等人拉框，不自动分割。")
+
+    elif a.cmd == "folder-segment":
+        if not a.pid or a.extra:
+            sys.exit("用法：folder-segment REPORT_JSON --label mass")
+        if not a.label:
+            sys.exit("✋ folder-segment 需要显式 --label（mass/cystic/mixed）")
+        from . import pipeline_review
+        try:
+            r = pipeline_review.segment_ready(a.pid, a.label,
+                                              allow_external_write=a.allow_external_write)
+        except (ValueError, FileNotFoundError) as e:
+            sys.exit(f"✋ {e}")
+        print(f"分割 {r['n_segmented']}/{r['n_attempted']}（已有 JSON 跳过 {r['n_skipped_existing']}，"
+              f"等人拉框 {r['n_waiting_box']}）→ 状态 {r['status']}")
 
     elif a.cmd == "qc":
         r = qc_mod.qc_patient(patients.safe_pid_dir(_root(), a.pid))
