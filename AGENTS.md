@@ -359,6 +359,15 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - **已知限制**：所有阈值（COLOR_FRAC_*、GUARD_*、CROSS_* 等）均为未校准启发式，报告注明"候选启发式未经真值验证"；冒烟只跑一次不构成准确率声明；报告含本机影像路径，禁止提交/外传；两标记 pending 等人拉框（human_box）后才允许分割。
 - 全量回归：`python -m pytest tests -q` = 241 passed + 3 skipped + 164 subtests（基线 220+3，新增 21 项，无回退）。
 
+### 4.14 下一步建议（2026-11-23 交 Cursor 接手，按优先级）
+
+> 开工前先读 §4.13 与 `docs/一键标注流水线_入口与分流规则_20261123.md`（§5 第 1–4 步已实现，本文件只排第 5–6 步与收尾）。全部阈值仍为未校准启发式，冒烟只跑一次，不构成准确率声明。
+
+- **P0 — 第 5 步：结果查看页（解锁人工工作流，最高优先）**。当前只有 `data/_qc/folder_pipeline/<目录名>/report.json`，人无法看图、无法给两标记拉框，规则文档 §5 第 5 步没做等于流程断在这里。实现本机单文件查看页（建议 `scripts/pipeline_review.py` 起 localhost 服务，读已落盘的 report.json + 原图；遵守云托管技能红线，只用本机 HTTP，不上传任何影像）：① 按文件夹左/右切换，列出每个文件夹 status 与 excluded_color / no_twin / needs_review 的原因；② 逐对显示 measured（带十字帧）与 clean_twin（无十字孪生帧）叠加、差分图、检出的 cross/text 标记、四标记框候选、两标记两个端点；③ **两标记拉框**：人拖框后显式确认，写回报告的 `human_box` 字段并把该对状态 `two_marks_pending → human_box_ready`；禁止从两点自动推框，框来源记 `human_box`。验收：能按文件夹切换、能看差分、P005 冒烟里 2 个 two_marks_pending 能拉框并写回 human_box。报告只写 `data/_qc`，禁改原图、禁进 git。
+- **P1 — 数据清理，提升覆盖率（只读分析 + 用户批准后才动文件）**：① P004 真两点图 `150617909` 因同图重复文件 `150618563` 判 ambiguous（一对多不自动通过，规则正确）——在配对召回阶段加"逐字节/尺寸完全相同的重复文件只保留一份"的去重，再重跑 P004，目标是把这张两点图捞回 `two_marks_pending`；② P005 历史误标 `151916910.json`（外接框高 14px）和 `151958634.json`（高 2px）是二十字对角线框的退化产物，与 AI 基线相同、无账本，是无效标注，**待用户明示同意后**删除重做；③ P004 另两对因 JPEG 削弱十字对称性转 needs_review，人工看图核对后再决定，不自动放行。
+- **P2 — 第 6 步：统一人工修正 + 回收**。全部草稿（四标记分割 + 两标记人工框后分割）就绪后，人逐张在 labelme 修正；先 `qc_check`（error 必改，warning 人定），再 `recycle.log_correction(..., seconds=真人计时)`，**不要只跑 `recycle`**（不记秒数）；覆盖已有 JSON 前先回收；抽稀时 `_ai_original` 与当前 JSON 顶点同步，避免把抽稀记成人工修正。
+- **P3 — 阈值校准（可并行、不阻塞 P0–P2）**。用 `manual_truth` 已有的人工点位真值逐图比对，校准 COLOR_FRAC_* / GUARD_* / CROSS_* 三簇阈值；校准前禁止宣称任何配对/检出准确率。
+
 ## 5. 文档索引（Cursor/其他 agent 按需读）
 
 | 文档 | 内容 | 何时读 |
