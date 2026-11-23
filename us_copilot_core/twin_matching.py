@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from . import qc
+from .caliper import _arm_contrast
 from .reference import suggest_roi
 
 # --- 阈值（候选启发式，未经真值验证；只作候选信号，不自动判死）---
@@ -37,6 +38,10 @@ SPARSE_CENTER = (0.1, 0.9)        # 中心区（中位数/p90 在此区域上算
 DIFF_THRESH = 12                  # 差分阈值（与孪生判据同口径）
 MIN_BLOCK_AREA = 6                # 差分小块最小面积，去孤立噪声
 MARK_CLUSTER_GAP = 12             # 邻近块聚成标记的最大间距（中心断开的 × 各块间距 ~5px）
+MAX_MARK_EXTENT = 25              # 一个标记聚类后外接框边长上限（实测真十字 ≤24；超过则是十字+字母粘连）
+LETTER_PAIR_PX = 30               # 两个十字候选中心距 ≤ 此值 → 一个是十字、一个是旁侧字母
+STRENGTH_RADIUS = 6               # 十字臂对比度（caliper._arm_contrast）取样半径
+STRENGTH_SEARCH_PX = 3            # 在候选中心 ±此范围内取最强臂对比
 CROSS_MIN_SIDE, CROSS_MAX_SIDE = 6, 90    # 十字标记的外接框边长范围
 CROSS_ASPECT = (0.5, 2.0)         # 十字标记外接框长宽比范围（刻度尺/文字条更细长）
 CROSS_SYMMETRY_MIN = 0.55         # 标记块膨胀后绕中心 180° 自对称比例（JPEG 碎片真十字实测 ~0.62-0.94）
@@ -313,36 +318,40 @@ def find_twin_pairs(image_paths) -> list[dict]:
 # 差分标记 = 医生提示候选（规则文档 §3 D）
 # ---------------------------------------------------------------------------
 
-def _cluster_blocks(blocks, gap):
-    """把邻近的差分小块聚成标记（并查集；中心断开的 × 是多个 ~9×9 小块）。
+def _block_gap(a, b) -> int:
+    dx = max(0, max(a[0], b[0]) - min(a[2], b[2]))
+    dy = max(0, max(a[1], b[1]) - min(a[3], b[3]))
+    return max(dx, dy)
+
+
+def _cluster_blocks(blocks, gap, max_extent=MAX_MARK_EXTENT):
+    """把邻近的差分小块聚成标记（中心断开的 × 是多个 ~9×9 小块）。
+
+    贪心凝聚：每轮合并间距最小的一对，但合并后外接框任一边不得超过
+    max_extent。只靠间距会把十字与紧贴的字母标签聚成一个（实测 P004 间隙
+    约 3 像素，合并后 31×14，中心被拉偏 8–12 像素）；真十字（含断开的 ×）
+    外接框实测 ≤24 像素，合并上限就是这个尺寸约束。
 
     blocks: [(x1, y1, x2, y2, area)]，ROI 坐标。
     """
-    parent = list(range(len(blocks)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def merge(i, j):
-        ri, rj = find(i), find(j)
-        if ri != rj:
-            parent[rj] = ri
-
-    for i in range(len(blocks)):
-        for j in range(i + 1, len(blocks)):
-            ax1, ay1, ax2, ay2, _ = blocks[i]
-            bx1, by1, bx2, by2, _ = blocks[j]
-            dx = max(0, max(ax1, bx1) - min(ax2, bx2))
-            dy = max(0, max(ay1, by1) - min(ay2, by2))
-            if max(dx, dy) <= gap:
-                merge(i, j)
-    clusters = {}
-    for i, blk in enumerate(blocks):
-        clusters.setdefault(find(i), []).append(blk)
-    return list(clusters.values())
+    clusters = [{"bb": list(b[:4]), "blocks": [b]} for b in blocks]
+    while True:
+        best = None
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                g = _block_gap(clusters[i]["bb"], clusters[j]["bb"])
+                if g > gap or (best is not None and g >= best[0]):
+                    continue
+                a, b = clusters[i]["bb"], clusters[j]["bb"]
+                merged = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                if merged[2] - merged[0] > max_extent or merged[3] - merged[1] > max_extent:
+                    continue
+                best = (g, i, j, merged)
+        if best is None:
+            return [c["blocks"] for c in clusters]
+        _, i, j, merged = best
+        clusters[i] = {"bb": merged, "blocks": clusters[i]["blocks"] + clusters[j]["blocks"]}
+        clusters.pop(j)
 
 
 def _classify_cluster(bbox, roi_shape):
@@ -378,6 +387,21 @@ def _cluster_symmetry(diff_mask, bbox) -> float:
     d = cv2.dilate(patch, np.ones((SYMMETRY_DILATE, SYMMETRY_DILATE), np.uint8))
     rot = d[::-1, ::-1]
     return int((d & rot).sum()) / int(d.sum())
+
+
+def _marker_strength(ga: np.ndarray, gb: np.ndarray, x: int, y: int) -> float:
+    """候选中心附近的最强十字臂对比度（x/+ 两种样式取大，两张图取大）。
+
+    叠加物只在测量帧里，孪生干净帧上近 0，取两张图的最大值即无需知道谁是测量帧。
+    """
+    best = 0.0
+    for g in (ga, gb):
+        for xx in range(x - STRENGTH_SEARCH_PX, x + STRENGTH_SEARCH_PX + 1):
+            for yy in range(y - STRENGTH_SEARCH_PX, y + STRENGTH_SEARCH_PX + 1):
+                if 0 <= xx < g.shape[1] and 0 <= yy < g.shape[0]:
+                    best = max(best, _arm_contrast(g, xx, yy, STRENGTH_RADIUS, True),
+                               _arm_contrast(g, xx, yy, STRENGTH_RADIUS, False))
+    return float(best)
 
 
 def diff_marks(a_bgr: np.ndarray, b_bgr: np.ndarray, roi) -> list[dict]:
@@ -427,6 +451,44 @@ def diff_marks(a_bgr: np.ndarray, b_bgr: np.ndarray, roi) -> list[dict]:
         it["kind"] = _classify_cluster(it["bbox"], diff.shape)
         if it["kind"] == "cross" and it["symmetry"] < CROSS_SYMMETRY_MIN:
             it["kind"] = "unknown"
+    # 第一遍半：紧贴的两个十字候选 = 一个十字 + 它旁边的字母标签。字母块可比十字
+    # 大（P004 实测）也可更小，不能按面积判；改用十字臂对比度（臂上亮、臂间暗），
+    # 同一相邻组里取最强者为十字。一组 ≥3 个无法判断 → unknown（转人工）。
+    ga_full, gb_full = _gray(a_bgr), _gray(b_bgr)
+    near_cross = [it for it in info if it["kind"] == "cross"]
+    for it in near_cross:
+        it["center_roi"] = ((it["bbox"][0] + it["bbox"][2]) / 2,
+                            (it["bbox"][1] + it["bbox"][3]) / 2)
+    seen = set()
+    for i, it in enumerate(near_cross):
+        if i in seen:
+            continue
+        group, stack = [], [i]
+        while stack:
+            k = stack.pop()
+            if k in seen:
+                continue
+            seen.add(k)
+            group.append(k)
+            for m in range(len(near_cross)):
+                if m not in seen and math.dist(near_cross[k]["center_roi"],
+                                               near_cross[m]["center_roi"]) <= LETTER_PAIR_PX:
+                    stack.append(m)
+        if len(group) == 1:
+            continue
+        if len(group) > 2:
+            for k in group:
+                near_cross[k]["kind"] = "unknown"
+            continue
+        for k in group:
+            c = near_cross[k]["center_roi"]
+            near_cross[k]["strength"] = _marker_strength(
+                ga_full, gb_full, int(round(c[0])) + x1, int(round(c[1])) + y1)
+        keep = max(group, key=lambda k: near_cross[k]["strength"])
+        for k in group:
+            if k != keep:
+                near_cross[k]["kind"] = "text"
+                near_cross[k]["letter_rule"] = "arm_contrast"
     # 第二遍：旁侧字母/碎块——小块落在更大的十字附近 → text（字母与十字同色，
     # 不能只按颜色/形状区分；按大小与相对位置剔除，规则文档 D 步）
     cross_info = [it for it in info if it["kind"] == "cross"]
@@ -455,6 +517,7 @@ def diff_marks(a_bgr: np.ndarray, b_bgr: np.ndarray, roi) -> list[dict]:
             "blocks": [{"bbox": [b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1], "area": b[4]}
                        for b in it["cluster"]],
             "kind": it["kind"], "area": it["area"], "symmetry": it["symmetry"],
+            "letter_rule": it.get("letter_rule"), "strength": it.get("strength"),
         })
     return marks
 

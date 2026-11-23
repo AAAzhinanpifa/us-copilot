@@ -44,7 +44,7 @@ def make_base(seed: int = 7) -> np.ndarray:
     return np.clip(base.astype(np.int16) + inner, 0, 255).astype(np.uint8)
 
 
-def draw_cross(img, cx, cy, r=12, broken=False, color=(255, 255, 255), thickness=2):
+def draw_cross(img, cx, cy, r=10, broken=False, color=(255, 255, 255), thickness=2):
     if broken:  # 中心断开的斜向 ×：四个 ~9×9 小块
         for dx in (-1, 1):
             for dy in (-1, 1):
@@ -239,6 +239,47 @@ class TestRepeatedUiMarks(_Case):
         self.assertEqual((a[1]["kind"], b[1]["kind"], c[0]["kind"]), ("cross",) * 3)
         self.assertEqual(a[2]["kind"], "text")             # text 不参与
         self.assertEqual(twin_matching.flag_repeated_marks([a]), [])
+
+
+class TestClusterAndLetters(_Case):
+    def test_cluster_does_not_merge_cross_with_adjacent_letter(self):
+        # 十字(11×11) 与紧贴的字母块(间隙 3、外接框会到 29)：不能粘成一个标记
+        blocks = [(100, 100, 111, 111, 57), (114, 95, 127, 111, 113)]
+        clusters = twin_matching._cluster_blocks(blocks, twin_matching.MARK_CLUSTER_GAP)
+        self.assertEqual(len(clusters), 2)
+        # 断开的 × 的四个 9×9 小块（外接 ≤ 上限）仍然聚成一个
+        pieces = [(100, 100, 109, 109, 40), (112, 100, 121, 109, 40),
+                  (100, 112, 109, 121, 40), (112, 112, 121, 121, 40)]
+        self.assertEqual(len(twin_matching._cluster_blocks(pieces, twin_matching.MARK_CLUSTER_GAP)), 1)
+
+    def test_adjacent_letter_does_not_bias_center_or_count(self):
+        folder = write_twin_folder(self.root / "P930", CROSS4)
+        path = folder / MEASURED
+        img = cv2.imread(str(path))
+        for cx, cy in CROSS4:     # 每个十字右侧紧贴一个更粗更大的字母，亮度低于十字
+            cv2.putText(img, "B", (cx + 12, cy + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                        (170, 170, 170), 2, cv2.LINE_AA)
+        cv2.imwrite(str(path), img)
+        r = folder_pipeline.run_folder(folder, self.out)
+        marks = r["pairs"][0]["marks"]
+        crosses = [m for m in marks if m["kind"] == "cross"]
+        self.assertEqual(len(crosses), 4, [(m["kind"], m["center"]) for m in marks])
+        for cx, cy in CROSS4:     # 中心没有被字母拉偏
+            self.assertLessEqual(min(np.hypot(m["center"][0] - cx, m["center"][1] - cy)
+                                     for m in crosses), 3)
+        self.assertEqual(r["four_marks_drafts"][0]["box"], CROSS4_BOX)
+
+    def test_oversized_broken_cross_fails_safe_to_review(self):
+        # 外接框超过上限的断开 ×（半径 16）会被拆成碎块：已知局限，方向必须是转人工而不是错框
+        folder = write_twin_folder(self.root / "P931", CROSS4, broken=True)
+        path = folder / MEASURED
+        img = cv2.imread(str(self.root / "P931" / CLEAN))
+        for cx, cy in CROSS4:
+            draw_cross(img, cx, cy, r=16, broken=True)
+        cv2.imwrite(str(path), img)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["four_marks_drafts"], [])
+        self.assertNotEqual(r["pairs"][0]["classification"], "four_marks")
 
 
 class TestFourMarks(_Case):
