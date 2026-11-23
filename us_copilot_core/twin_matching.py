@@ -62,6 +62,9 @@ COOL_BLOB_MIN_AREA = 200         # 青/蓝色像素只有成"紧实大块"才算
 COOL_BLOB_MIN_FILL = 0.3         # 紧实判定：连通块面积 / 外接框面积（细线、文字、十字远低于此）
 UI_REPEAT_TOL_PX = 8             # 同一位置在多个配对中重复出现的容差（实测 P004 界面块 133,520 与 133,524）
 UI_REPEAT_MIN_PAIRS = 2          # 至少在这么多个不同配对里重复才判界面元素
+UNKNOWN_BLOCK_MIN_AREA = 30      # 面积 ≥ 此值的 unknown 才阻止出框/两标记（实测 P005 的 unknown 是面积 6–9 的文字碎屑，真十字 ≥129）
+SIDE_STRENGTH_RATIO = 1.5        # 一侧十字臂对比度需 ≥ 另一侧此倍数，才认定它是带十字的测量帧
+NEAR_MISS_FRAC_MAX = 0.02        # 差异占比 < 此值但没过稀疏判据的候选对记入 rejected（只报告，不自动配）
 
 
 # ---------------------------------------------------------------------------
@@ -212,19 +215,23 @@ def _roi_iou(a: list, b: list) -> float:
 
 
 def _order_pair(a: Path, b: Path, times, a_img, b_img, roi):
-    """判定配对里谁是 measured（带叠加物的测量帧）：时间戳晚者优先；
-    无时间戳时用"更亮差分像素多的一侧"（十字/文字是叠加的亮物）。
+    """初判谁是 measured：时间戳晚者优先；无时间戳时退回"更亮差分像素多的一侧"。
+
+    注意：叠加物在灰度上不一定更亮（实测 P005 的测量帧"变暗像素"约为"变亮"的 2 倍），
+    所以这只是初判。folder_pipeline 在差分标记出来后会用两侧十字臂对比度复核
+    （`cross_side_strengths`）：无时间戳的对按它改判，有时间戳但方向相反的转人工。
     """
     ta, tb = times.get(a), times.get(b)
     if ta is not None and tb is not None:
-        return (a, b) if ta >= tb else (b, a)
+        return (a, b) if ta >= tb else (b, a), "timestamp"
     x1, y1, x2, y2 = roi
     ga = _gray(a_img[y1:y2, x1:x2]).astype(np.int16)
     gb = _gray(b_img[y1:y2, x1:x2]).astype(np.int16)
-    return (a, b) if int(((ga - gb) > DIFF_THRESH).sum()) >= int(((gb - ga) > DIFF_THRESH).sum()) else (b, a)
+    pick = (a, b) if int(((ga - gb) > DIFF_THRESH).sum()) >= int(((gb - ga) > DIFF_THRESH).sum()) else (b, a)
+    return pick, "diff_brightness"
 
 
-def find_twin_pairs(image_paths) -> list[dict]:
+def find_twin_pairs(image_paths, *, imgs=None, rois=None, rejected=None) -> list[dict]:
     """在候选图里找孪生帧对（规则文档 §3 C）。
 
     召回 = 同尺寸 + 文件名时间戳 |Δt| ≤ 60s；任一侧解析不出时间戳则同尺寸全配
@@ -234,21 +241,30 @@ def find_twin_pairs(image_paths) -> list[dict]:
     - frac_gt12 == 0                    → "duplicate"（同一张图的两份副本，绝不算孪生）
     - 0 < frac_gt12 < 0.005 且 median/p90 == 0 → "paired"（measured = 时间晚者）
     - 一对多/多对一                      → "ambiguous"
-    其余候选对静默淘汰（不进结果）。
+    其余候选对不进结果；若调用方传入 rejected(list)，差异占比 < NEAR_MISS_FRAC_MAX
+    的"差一点"候选对与时间邻近但构图不同的对会记在里面（只报告，永不自动配对）。
+
+    imgs / rois（{Path: 数组 / [x1,y1,x2,y2]}）可由调用方传入，避免重复读图和
+    重复 suggest_roi（单帧约 6 秒）；缺失的项仍在本函数内补算。
     """
     paths = []
     for p in image_paths:
         p = Path(p)
         if p not in paths:
             paths.append(p)
+    given_imgs = dict(imgs or {})
+    given_rois = dict(rois or {})
     imgs, times, rois = {}, {}, {}
     for p in paths:
-        img = cv2.imread(str(p), cv2.IMREAD_COLOR)
+        img = given_imgs.get(p)
+        if img is None:
+            img = cv2.imread(str(p), cv2.IMREAD_COLOR)
         if img is None:
             continue
         imgs[p] = img
         times[p] = parse_timestamp(p.name)
-        rois[p] = suggest_roi(img).get("roi")
+        roi0 = given_rois.get(p)
+        rois[p] = list(roi0) if roi0 is not None else suggest_roi(img).get("roi")
 
     items = list(imgs)
     candidates = []
@@ -275,6 +291,10 @@ def find_twin_pairs(image_paths) -> list[dict]:
             roi = [max(ra[0], rb[0]), max(ra[1], rb[1]),
                    min(ra[2], rb[2]), min(ra[3], rb[3])]
         else:
+            if rejected is not None and times[a] is not None and times[b] is not None:
+                rejected.append({"image_a": str(a), "image_b": str(b),
+                                 "reason": "roi_mismatch",
+                                 "roi_iou": round(_roi_iou(ra, rb), 3)})
             continue                      # 两图超声有效区构图不同 → 跳过该对
         stats = sparse_diff_stats(_gray(imgs[a])[roi[1]:roi[3], roi[0]:roi[2]],
                                   _gray(imgs[b])[roi[1]:roi[3], roi[0]:roi[2]])
@@ -285,6 +305,11 @@ def find_twin_pairs(image_paths) -> list[dict]:
               and stats["p90"] == 0):
             st = "paired"
         else:
+            if rejected is not None and frac < NEAR_MISS_FRAC_MAX:
+                rejected.append({"image_a": str(a), "image_b": str(b),
+                                 "reason": "not_sparse_enough",
+                                 "frac_gt12": frac, "median": stats["median"],
+                                 "p90": stats["p90"], "roi": [int(v) for v in roi]})
             continue
         prelim.append({"a": a, "b": b, "st": st, "stats": stats, "roi": [int(v) for v in roi]})
 
@@ -300,7 +325,7 @@ def find_twin_pairs(image_paths) -> list[dict]:
         status = st
         if st == "paired" and (partner[a] > 1 or partner[b] > 1):
             status = "ambiguous"          # 一对多/多对一，禁止取最高分自动通过
-        measured, clean = _order_pair(a, b, times, imgs[a], imgs[b], e["roi"])
+        (measured, clean), order_basis = _order_pair(a, b, times, imgs[a], imgs[b], e["roi"])
         dt = None
         if times[a] is not None and times[b] is not None:
             dt = round(abs(times[a] - times[b]), 3)
@@ -309,6 +334,7 @@ def find_twin_pairs(image_paths) -> list[dict]:
             "measured": str(measured) if st != "duplicate" else None,
             "clean_twin": str(clean) if st != "duplicate" else None,
             "status": status, "dt_s": dt,
+            "order_basis": order_basis, "order_conflict": False,
             "diff": e["stats"], "roi": [int(v) for v in e["roi"]],
         })
     return entries
@@ -630,3 +656,58 @@ def pair_color_guard(a_bgr: np.ndarray, b_bgr: np.ndarray, roi) -> dict:
             "roi_screens": [sa, sb],
             "warm_px": [wa, wb], "warm_blob_max_area": [best_a, best_b],
             "warm_blobs": [blobs_a, blobs_b], "diff_warm_px": [dwa, dwb]}
+
+
+def cross_side_strengths(a_bgr: np.ndarray, b_bgr: np.ndarray, marks: list[dict]) -> tuple[float, float]:
+    """两张图在已检出十字中心处的平均十字臂对比度 (a 侧, b 侧)。
+
+    测量帧上十字臂明显高于背景；干净孪生帧同一位置只有组织纹理。用它判断
+    "哪张带十字"，不依赖叠加物比背景亮还是暗（灰度方向在真实数据上不可靠）。
+    """
+    crosses = [m for m in marks if m["kind"] == "cross"]
+    if not crosses:
+        return 0.0, 0.0
+    ga, gb = _gray(a_bgr), _gray(b_bgr)
+    out = []
+    for g in (ga, gb):
+        vals = []
+        for m in crosses:
+            x, y = int(round(m["center"][0])), int(round(m["center"][1]))
+            best = 0.0
+            for xx in range(x - STRENGTH_SEARCH_PX, x + STRENGTH_SEARCH_PX + 1):
+                for yy in range(y - STRENGTH_SEARCH_PX, y + STRENGTH_SEARCH_PX + 1):
+                    if 0 <= xx < g.shape[1] and 0 <= yy < g.shape[0]:
+                        best = max(best, _arm_contrast(g, xx, yy, STRENGTH_RADIUS, True),
+                                   _arm_contrast(g, xx, yy, STRENGTH_RADIUS, False))
+            vals.append(best)
+        out.append(float(np.mean(vals)))
+    return out[0], out[1]
+
+
+def _cross2(a, b) -> float:
+    return float(a[0] * b[1] - a[1] * b[0])
+
+
+def crossing_lines_pairing(centers) -> dict:
+    """四点能否拆成两条相交的线段（两条测量径交叉，端点不必成矩形）。
+
+    真实测量是两条径线，端点围成的是任意凸四边形，不是矩形/平行四边形
+    （P004 `150734474→150739983` 就是：suggest_groups 的矩形判据不过，但两条径明显相交）。
+    交点参数需落在两线段内部（0.05~0.95），排除共线/端点相接。
+    """
+    pts = [tuple(float(v) for v in c) for c in centers]
+    if len(pts) != 4 or len(set(pts)) != 4:
+        return {"ok": False, "pairing": None}
+    found = []
+    for pairing in (((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2))):
+        (i, j), (k, l) = pairing
+        p, r = np.array(pts[i]), np.array(pts[j]) - np.array(pts[i])
+        q, s_ = np.array(pts[k]), np.array(pts[l]) - np.array(pts[k])
+        den = _cross2(r, s_)
+        if abs(den) < 1e-9:
+            continue
+        t = _cross2(q - p, s_) / den
+        u = _cross2(q - p, r) / den
+        if 0.05 <= t <= 0.95 and 0.05 <= u <= 0.95:
+            found.append(pairing)
+    return {"ok": len(found) == 1, "pairing": found[0] if len(found) == 1 else None}

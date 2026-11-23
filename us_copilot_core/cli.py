@@ -70,10 +70,14 @@ def main() -> None:
     ap.add_argument("--overwrite", action="store_true", help="覆盖已存在的 JSON（先 recycle！）")
     ap.add_argument("--segment", action="store_true",
                     help="folder-pipeline：对四标记对跑分割草稿（需同时给 --label）")
+    ap.add_argument("--allow-external-write", action="store_true",
+                    help="folder-pipeline --segment：允许往 data/patients/ 以外的输入文件夹写 JSON（先确认已备份/脱敏）")
     ap.add_argument("--out", help="folder-pipeline 报告输出目录（缺省 data/_qc/folder_pipeline/）")
     ap.add_argument("--full", action="store_true",
                     help="report 输出全文（含患者身份信息，仅限本机，禁止截图）")
     a = ap.parse_args()
+    if a.extra and a.cmd != "folder-pipeline":
+        ap.error(f"{a.cmd} 不接受多余的位置参数：{' '.join(a.extra)}")
 
     if a.cmd == "patients":
         print(json.dumps(patients.list_patients(_root()), ensure_ascii=False, indent=2))
@@ -142,7 +146,8 @@ def main() -> None:
         from . import folder_pipeline
         try:
             total = folder_pipeline.run_folders(folders, a.out,
-                                                segment=a.segment, label=a.label)
+                                                segment=a.segment, label=a.label,
+                                                allow_external_write=a.allow_external_write)
         except ValueError as e:
             sys.exit(f"✋ {e}")
         for r in total["folders"]:

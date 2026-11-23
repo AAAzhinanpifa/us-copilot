@@ -366,6 +366,17 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - **跨配对重复位置过滤**：同一文件夹内中心在 8 像素内重复出现于 ≥2 个配对的 cross/unknown → `kind="ui_repeat"`，不计入十字，报告 `ui_repeat_marks` 留痕。只有 1 个配对时无从判断，原样放行。**风险**：两次测量恰好落在同一点会被误剔，剔除后数量变少时只会转人工，不会多出框。
 - **真实数据只读重跑**（`data/_qc/folder_pipeline_fix1/`）：P004 彩色复核 12→0，四标记 1→2（`150734474→150739983` 恢复，界面块 `(133,520)`/`(133,524)` 被剔除）；P006 那张 3.4% 彩色帧由 `needs_review` 变为 `exclude_color`（warm_frac 剔除青色后过半，**我没有看过这张图**）；P005 与此前一致（2 四标记 + 2 两标记 + 1 排除）。
 - **十字+字母粘连已修（2026-11-23）**：旧 `MARK_CLUSTER_GAP=12` 会把十字与旁边字母聚成一个标记，P004 `ref_01` 人工点对应的检出中心误差 8.1/11.3/12.2/11.0 像素，3 个 `unknown` 也由此而来（2026-11-20 条目"偏差约 5 像素以内"只对 P005 成立）。改为：① 带尺寸上限的贪心聚类（`MAX_MARK_EXTENT=25`，实测真十字 ≤24，合并后外接框超限则不合并）；② 中心距 ≤`LETTER_PAIR_PX=30` 的两个十字候选按十字臂对比度（`caliper._arm_contrast`，两张图取大）取强者为十字、另一个标 `text`（报告 marks 里 `letter_rule=arm_contrast`），≥3 个相邻无法判断 → `unknown`。不能按面积判（字母可大可小，P004 字母块更大、P005 十字更大）。**真实数据复测（只读，输出 `data/_qc/folder_pipeline_fix2/`）**：P004 `ref_01` 四个人工点误差 3.2/2.0/2.0/5.1 像素（P005 2.2/4.0/2.2/3.2，不变）；P004 四标记对由 1 增至 3（另 2 对因一对多重复文件 ambiguous 仍转人工）；P005 计数不变（4/2/4/2）。**局限**：上限 25 来自 P005/P004 的实测，更大分辨率/更大十字的断开 × 会被拆碎片，方向是 `unknown`/转人工而不是错框（有测试）；阈值未校准，只有 P004/P005 各一张人工点图可比，不构成准确率。四标记外接框对 MedSAM2 的影响仍没测。测试 34 项（+3，旧代码上全红），全量 254 passed + 3 skipped + 164 subtests。
+- **评审遗留项收尾（2026-11-23，Cursor）**：
+  - **重复文件折叠**：配对前把像素逐位相同的图只留一份（`duplicates_folded` 留痕，pairs 里仍有 `duplicate` 记录）。P004 三组副本折叠后，真两点图 `150617909` 回到 `two_marks_pending`。
+  - **谁带十字改用十字证据**：初版"时间晚者的亮差分应更多"在真实数据上**不成立**（P005 测量帧"变暗像素"约是"变亮"的 2 倍，会把真配对误报冲突）。改为两侧在检出十字中心的臂对比度（`cross_side_strengths`）：实测 P004/P005 的 8 对测量侧都是干净侧的 3–25 倍。有时间戳但证据在另一侧 → `order_conflict_timestamp_vs_cross` 转人工；无时间戳的初判（亮度，不可靠）按证据改判（`side_strength.swapped`）；两侧差不多 → `measured_side_undetermined`。
+  - **四标记分组校验**：四点须过 `suggest_groups` **或** `crossing_lines_pairing`（能拆成两条相交测量径）。只用 suggest_groups 会误拒真实图——它要求矩形/平行四边形，而两条径端点围成任意凸四边形（P004 `150739983` 不过矩形判据、两径明显相交）。两个判据都不过 → `four_marks_not_a_group`，不出框。报告 `grouping` 字段记录两者结果。
+  - **unknown 标记阻止出框/两标记**（面积 ≥`UNKNOWN_BLOCK_MIN_AREA=30`）：面积 6–9 的文字碎屑（P005 实测）不算，否则 P005 整片转人工。
+  - **差一点的配对留痕**：`rejected_pairs`（`not_sparse_enough` 差异占比 <2%、`roi_mismatch` 时间邻近但构图不同）只报告，永不自动配。
+  - **脱敏 id**：`folder_id` / 默认输出目录只有 `P###` 样式目录名原样使用，其余用 `folder-<路径哈希8位>`；真实路径只在报告 `source_dir`（本机、gitignore）。
+  - **`--segment` 写入保护**：输入文件夹不在 `data/patients/` 下必须显式 `--allow-external-write`（分割会往输入目录写 JSON/_ai_original/_predictions）。重跑遇到已有 JSON 记 `skipped=already_annotated`，不覆盖、不算分割失败。
+  - **其他**：`find_twin_pairs` 接收调用方的 `imgs/rois`，不再重复读图和 `suggest_roi`（单帧约 6 秒）；CLI 非 folder-pipeline 命令带多余位置参数改为报错而不是静默吞掉。
+  - **有意没改**：`pair_color_guard` 对 ROI 再取中央区（是更窄的复核，暖色连通块判据已覆盖边缘）；入口色度复核与双保险口径不同（前者只拦、后者按块判）——两者都未校准，改动没有真值可验证。
+  - **真实数据只读复测**（`data/_qc/folder_pipeline_fix5/`）：P004 = 3 四标记 + 1 两标记 + 0 需复核；P005 = 2 四标记 + 2 两标记 + 1 彩色排除（与 11-20 人工实测一致）；P001/P006/P007 无孪生。阈值仍是未校准启发式，不构成准确率。全量 269 passed + 3 skipped + 164 subtests。
 - 测试：`tests/test_folder_pipeline.py` 21→31 项，新增用例在旧源码上 8 项失败；全量 251 通过 + 3 跳过。**仍未处理的审查项**：被稀疏判据淘汰的候选对不入报告（P005 真孪生 `frac` 0.0040/0.0042 距上限 0.005 很近）、四标记未过 `suggest_groups`、`unknown` 不阻止两标记、时间戳与差分方向冲突不报警、重复文件折叠、`folder_id`/输出路径含真实目录名、`--segment` 写进未脱敏源目录、重跑 `FileExistsError` 记成分割失败。
 
 ### 4.14 下一步建议（2026-11-23 交 Cursor 接手，按优先级）

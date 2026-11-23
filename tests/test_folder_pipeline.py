@@ -176,7 +176,7 @@ class TestFolderStatusSemantics(_Case):
         for cx, cy in CROSS4:
             draw_cross(measured, cx, cy)
         cv2.imwrite(str(folder / "20250106151900133.png"), base)
-        cv2.imwrite(str(folder / "20250106151905133.png"), base.copy())
+        cv2.imwrite(str(folder / "20250106151905133.png"), _slightly_different(base))
         cv2.imwrite(str(folder / MEASURED), measured)
         r = folder_pipeline.run_folder(folder, self.out)
         self.assertEqual(r["status"], "needs_review")
@@ -184,9 +184,29 @@ class TestFolderStatusSemantics(_Case):
 
     def test_segment_requested_but_failed_is_not_completed(self):
         folder = write_twin_folder(self.root / "P924", CROSS4)
-        folder_pipeline.run_folder(folder, self.out / "1", segment=True, label="mass")
-        r = folder_pipeline.run_folder(folder, self.out / "2", segment=True, label="mass")
-        self.assertEqual(r["status"], "needs_review")      # JSON 已存在 → 不覆盖，且不报 completed
+        folder_pipeline.run_folder(folder, self.out / "1", segment=True, label="mass", allow_external_write=True)
+        js = (folder / CLEAN).with_suffix(".json")
+        before = js.read_bytes()
+        r = folder_pipeline.run_folder(folder, self.out / "2", segment=True, label="mass",
+                                       allow_external_write=True)
+        self.assertEqual(js.read_bytes(), before)           # 已有 JSON（可能含人工修正）不覆盖
+        self.assertEqual(r["four_marks_drafts"][0]["skipped"], "already_annotated")
+        self.assertEqual(r["n_needs_review"], 0)            # 重跑不是分割失败
+        self.assertEqual(r["status"], "completed")
+
+    def test_real_segmentation_failure_is_not_completed(self):
+        folder = write_twin_folder(self.root / "P927", CROSS4)
+        with mock.patch.object(folder_pipeline, "preannotate", side_effect=ValueError("boom")):
+            r = folder_pipeline.run_folder(folder, self.out, segment=True, label="mass",
+                                           allow_external_write=True)
+        self.assertEqual(r["status"], "needs_review")
+        self.assertIn("segmentation_failed:boom", r["needs_review"][0]["reasons"][0])
+
+    def test_segment_outside_patients_root_is_refused(self):
+        folder = write_twin_folder(self.root / "P928", CROSS4)
+        with self.assertRaises(ValueError):
+            folder_pipeline.run_folder(folder, self.out, segment=True, label="mass")
+        self.assertEqual(list(folder.glob("*.json")), [])
 
 
 UI_XY = (160, 360)    # 固定位置的界面元素（每个配对里都画在这附近）
@@ -282,6 +302,13 @@ class TestClusterAndLetters(_Case):
         self.assertNotEqual(r["pairs"][0]["classification"], "four_marks")
 
 
+def _slightly_different(base):
+    """与 base 差一小块亮斑：差异稀疏（仍可配对）但不是逐像素相同。"""
+    img = base.copy()
+    img[300:306, 300:306] = 255
+    return img
+
+
 class TestFourMarks(_Case):
     def test_clean_measured_pair_four_marks_box(self):
         folder = write_twin_folder(self.root / "P900", CROSS4)
@@ -346,7 +373,7 @@ class TestTwoMarks(_Case):
         self.assertEqual(r["pairs"][0]["classification"], "two_marks_pending")
         # 两标记永不自动分割：即使显式给 label 也不产 JSON
         folder2 = write_twin_folder(self.root / "P903b", CROSS2)
-        r2 = folder_pipeline.run_folder(folder2, self.out / "b", segment=True, label="mass")
+        r2 = folder_pipeline.run_folder(folder2, self.out / "b", segment=True, label="mass", allow_external_write=True)
         self.assertEqual(r2["status"], "two_marks_pending")
         self.assertEqual(list(folder2.glob("*.json")), [])
 
@@ -416,7 +443,7 @@ class TestNoTwin(_Case):
 class TestSegment(_Case):
     def test_segment_produces_stub_json(self):
         folder = write_twin_folder(self.root / "P908", CROSS4)
-        r = folder_pipeline.run_folder(folder, self.out, segment=True, label="mass")
+        r = folder_pipeline.run_folder(folder, self.out, segment=True, label="mass", allow_external_write=True)
         self.assertEqual(r["status"], "completed")
         draft = r["four_marks_drafts"][0]
         self.assertTrue(draft["segmented"])
@@ -452,7 +479,9 @@ class TestRunFoldersAndCLI(_Case):
         r = folder_pipeline.run_folders([good, self.root / "missing"],
                                         self.out, segment=False, label=None)
         self.assertEqual(len(r["folders"]), 1)
-        self.assertEqual(r["folders"][0]["folder_id"], "good")
+        self.assertTrue(r["folders"][0]["folder_id"].startswith("folder-"))   # 非脱敏编号目录名不进 id
+        self.assertNotIn("good", r["folders"][0]["folder_id"])
+        self.assertTrue((self.out / r["folders"][0]["folder_id"] / "report.json").exists())
         self.assertEqual(len(r["failed"]), 1)
         self.assertIn("missing", r["failed"][0]["error"])
         total = json.loads(Path(r["report_path"]).read_text(encoding="utf-8"))
@@ -463,7 +492,8 @@ class TestRunFoldersAndCLI(_Case):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(sys, "argv",
                                ["us-copilot", "folder-pipeline", str(folder),
-                                "--segment", "--label", "mass", "--out", str(self.out)]), \
+                                "--segment", "--label", "mass", "--allow-external-write",
+                                "--out", str(self.out)]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = 0
             try:
@@ -534,7 +564,7 @@ class TestTwinMatchingUnits(_Case):
         self.assertEqual(r["status"], "no_twin")
 
     def test_ambiguous_one_to_many(self):
-        # clean 同图副本（Δt=5s）+ 唯一 measured：一对多 → ambiguous，不自动通过
+        # 两张略有差异（非逐像素相同）的 clean + 唯一 measured：一对多 → ambiguous，不自动通过
         folder = self.root / "P915"
         folder.mkdir()
         base = make_base()
@@ -542,14 +572,165 @@ class TestTwinMatchingUnits(_Case):
         for cx, cy in CROSS4:
             draw_cross(measured, cx, cy)
         cv2.imwrite(str(folder / "20250106151900133.png"), base)      # clean
-        cv2.imwrite(str(folder / "20250106151905133.png"), base.copy())  # 同图副本
+        cv2.imwrite(str(folder / "20250106151905133.png"), _slightly_different(base))
         cv2.imwrite(str(folder / MEASURED), measured)
         r = folder_pipeline.run_folder(folder, self.out)
         pair_statuses = {p["status"] for p in r["pairs"]}
-        self.assertIn("duplicate", pair_statuses)
         self.assertIn("ambiguous", pair_statuses)
         self.assertNotIn("paired", pair_statuses)          # 禁止取最高分自动通过
         self.assertEqual(r["status"], "needs_review")
+
+    def test_exact_duplicate_of_clean_is_folded_so_pair_survives(self):
+        # P004 实际情形：clean 有逐像素相同的副本。折叠后真孪生不再被拖成一对多
+        folder = self.root / "P916"
+        folder.mkdir()
+        base = make_base()
+        measured = base.copy()
+        for cx, cy in CROSS4:
+            draw_cross(measured, cx, cy)
+        cv2.imwrite(str(folder / "20250106151900133.png"), base)
+        cv2.imwrite(str(folder / "20250106151905133.png"), base.copy())
+        cv2.imwrite(str(folder / MEASURED), measured)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["status"], "completed")
+        self.assertEqual(len(r["four_marks_drafts"]), 1)
+        self.assertEqual(len(r["duplicates_folded"]), 1)
+        self.assertEqual(r["duplicates_folded"][0]["kept"], "20250106151900133.png")
+        self.assertEqual(r["duplicates_folded"][0]["dropped"], ["20250106151905133.png"])
+        self.assertIn("duplicate", {p["status"] for p in r["pairs"]})   # 副本留痕
+        self.assertEqual(r["no_twin"], [])
+
+
+class TestReviewFollowups(_Case):
+    """评审遗留项：差一点的配对留痕、时间/差分方向冲突、unknown 阻止出框、分组校验、脱敏 id。"""
+
+    def test_near_miss_pair_is_reported_not_paired(self):
+        folder = self.root / "P940"
+        folder.mkdir()
+        base = make_base()
+        measured = base.copy()
+        measured[150:210, 100:160] = 255            # ~3600 像素的大块叠加物：占比 1%~2%
+        cv2.imwrite(str(folder / CLEAN), base)
+        cv2.imwrite(str(folder / MEASURED), measured)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual([p for p in r["pairs"] if p["status"] == "paired"], [])
+        self.assertEqual(len(r["rejected_pairs"]), 1)
+        rj = r["rejected_pairs"][0]
+        self.assertEqual(rj["reason"], "not_sparse_enough")
+        self.assertGreaterEqual(rj["frac_gt12"], twin_matching.SPARSE_FRAC_MAX)
+        self.assertLess(rj["frac_gt12"], twin_matching.NEAR_MISS_FRAC_MAX)
+        self.assertEqual(r["status"], "no_twin")      # 只留痕，绝不自动放行
+
+    def test_timestamp_vs_diff_direction_conflict_goes_to_review(self):
+        # 带十字的帧文件名时间反而更早：时间戳说它是 clean，差分说它带叠加物
+        folder = write_twin_folder(self.root / "P941", CROSS4,
+                                   measured_name="20250106151900000.png",
+                                   clean_name="20250106151910000.png")
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertTrue(r["pairs"][0]["order_conflict"])
+        self.assertEqual(r["four_marks_drafts"], [])
+        self.assertEqual(r["pairs"][0]["classification"], "needs_review")
+        self.assertIn("order_conflict_timestamp_vs_cross", r["needs_review"][0]["reasons"])
+
+    def test_normal_order_has_no_conflict(self):
+        folder = write_twin_folder(self.root / "P942", CROSS4)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertFalse(r["pairs"][0]["order_conflict"])
+
+    def test_unknown_marks_block_two_marks(self):
+        # 两个端点之外还有 3 个紧挨的十字候选（无法判断）→ 个数不可信，不能进 two_marks_pending
+        folder = write_twin_folder(self.root / "P943",
+                                   CROSS2 + [(300, 120), (315, 120), (330, 120)])
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["two_marks_pending"], [])
+        self.assertEqual(r["pairs"][0]["classification"], "needs_review")
+        self.assertTrue(any(x.startswith("unknown_marks_present")
+                            for n in r["needs_review"] for x in n["reasons"]))
+
+    def test_tiny_unknown_specks_do_not_block(self):
+        # 真实数据里 unknown 多是面积 6–9 的文字碎屑（P005），不能拖垮整对
+        folder = write_twin_folder(self.root / "P947", CROSS4)
+        real = twin_matching.diff_marks
+
+        def with_speck(a, b, roi):
+            return real(a, b, roi) + [{"kind": "unknown", "center": [190, 600], "area": 8,
+                                       "symmetry": 1.0, "bbox": None}]
+        with mock.patch.object(twin_matching, "diff_marks", side_effect=with_speck):
+            r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(len(r["four_marks_drafts"]), 1)
+
+    def test_no_timestamp_pair_side_decided_by_cross_evidence_not_brightness(self):
+        # 无时间戳的对：亮度初判不可靠（叠加物可比背景暗），按十字臂对比度改判
+        folder = write_twin_folder(self.root / "P948", CROSS4,
+                                   measured_name="pdf_aa_0001_measured.png",
+                                   clean_name="pdf_aa_0002_clean.png")
+        wrong = (folder / "pdf_aa_0002_clean.png", folder / "pdf_aa_0001_measured.png")
+        real = twin_matching._order_pair
+        with mock.patch.object(twin_matching, "_order_pair",
+                               side_effect=lambda *a, **k: (wrong, "diff_brightness")):
+            r = folder_pipeline.run_folder(folder, self.out)
+        e = r["pairs"][0]
+        self.assertTrue(e["side_strength"].get("swapped"))
+        self.assertTrue(e["measured"].endswith("pdf_aa_0001_measured.png"))
+        self.assertTrue(e["clean_twin"].endswith("pdf_aa_0002_clean.png"))
+        self.assertEqual(len(r["four_marks_drafts"]), 1)
+        self.assertTrue(r["four_marks_drafts"][0]["measured"].endswith("measured.png"))
+
+    def test_crossing_lines_pairing(self):
+        # 真实测量径端点不成矩形，但两条径相交：应认
+        self.assertTrue(twin_matching.crossing_lines_pairing(
+            [(586, 290), (488, 313), (616, 372), (544, 380)])["ok"])
+        self.assertTrue(twin_matching.crossing_lines_pairing(CROSS4)["ok"])
+        # 四点共线 / 一个远点：不认
+        self.assertFalse(twin_matching.crossing_lines_pairing(
+            [(100, 100), (200, 100), (300, 100), (400, 100)])["ok"])
+        self.assertFalse(twin_matching.crossing_lines_pairing(
+            [(200, 200), (300, 200), (250, 300), (600, 120)])["ok"])
+
+    def test_four_marks_not_forming_a_group_not_boxed(self):
+        # 四个互异点但不成矩形/平行四边形（如混入界面点）：不出框
+        pts = [(200, 200), (300, 200), (250, 300), (600, 120)]
+        folder = write_twin_folder(self.root / "P944", pts)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["four_marks_drafts"], [])
+        self.assertEqual(r["pairs"][0]["classification"], "needs_review")
+        self.assertTrue(any(x.startswith("four_marks_not_a_group")
+                            for n in r["needs_review"] for x in n["reasons"]))
+
+    def test_good_four_marks_record_grouping(self):
+        folder = write_twin_folder(self.root / "P945", CROSS4)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertTrue(r["pairs"][0]["grouping"]["unique"])
+
+    def test_folder_alias_hides_non_deidentified_names(self):
+        self.assertEqual(folder_pipeline.folder_alias(self.root / "P004"), "P004")
+        a = folder_pipeline.folder_alias(self.root / "张三_20250101")
+        self.assertTrue(a.startswith("folder-"))
+        self.assertNotIn("张", a)
+        self.assertEqual(a, folder_pipeline.folder_alias(self.root / "张三_20250101"))
+        folder = write_twin_folder(self.root / "李四_13579", CROSS4)
+        r = folder_pipeline.run_folder(folder, self.out / "x")
+        self.assertNotIn("李四", r["folder_id"])
+        self.assertIn("李四", r["source_dir"])      # 真实路径只留在报告字段里（本机、gitignore）
+
+    def test_find_twin_pairs_reuses_given_rois_and_images(self):
+        folder = write_twin_folder(self.root / "P946", CROSS4)
+        paths = sorted(folder.glob("*.png"))
+        imgs = {p: cv2.imread(str(p)) for p in paths}
+        rois = {p: [0, 0, W, H] for p in paths}
+        with mock.patch.object(twin_matching, "suggest_roi", side_effect=AssertionError("不该重算")), \
+                mock.patch.object(twin_matching.cv2, "imread", side_effect=AssertionError("不该重读")):
+            pairs = twin_matching.find_twin_pairs(paths, imgs=imgs, rois=rois)
+        self.assertEqual([p["status"] for p in pairs], ["paired"])
+
+    def test_cli_rejects_stray_positional_args(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["us-copilot", "qc", "P001", "oops"]), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as cm:
+                cli.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("oops", err.getvalue())
 
 
 if __name__ == "__main__":
