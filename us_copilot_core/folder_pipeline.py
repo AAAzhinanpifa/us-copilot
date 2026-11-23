@@ -118,8 +118,11 @@ def run_folder(folder, out_dir=None, *, segment=False, label=None) -> dict:
     report["no_twin"] = [p.name for p in ok if p.name not in involved]
 
     paired = [e for e in pairs if e["status"] == "paired"]
+    report["ui_repeat_marks"] = []
     if paired:
-        # D 差分标记 + 双保险色度复核
+        # D 差分标记 + 双保险色度复核。先给全部配对算标记，再做跨配对的
+        # 重复位置过滤（单个配对内无从判断界面元素），最后统一分类。
+        live = []
         for e in pairs:
             if e["status"] != "paired":
                 continue
@@ -139,8 +142,12 @@ def run_folder(folder, out_dir=None, *, segment=False, label=None) -> dict:
                         {"image": name, "stage": "post_pair", "reason": "post_pair_color_guard",
                          "detail": guard["reasons"]})
                 continue
-            marks = twin_matching.diff_marks(a_img, b_img, roi)
-            e["marks"] = marks
+            e["marks"] = twin_matching.diff_marks(a_img, b_img, roi)
+            live.append(e)
+        report["ui_repeat_marks"] = twin_matching.flag_repeated_marks(
+            [e["marks"] for e in live])
+        for e in live:
+            marks = e["marks"]
             crosses = [m for m in marks if m["kind"] == "cross"]
             e["n_cross_marks"] = len(crosses)
             e["n_marks"] = len(marks)
@@ -193,17 +200,26 @@ def run_folder(folder, out_dir=None, *, segment=False, label=None) -> dict:
                 draft["segmented"] = True
                 draft["json_path"] = r["json_path"]
 
-    # 状态优先级：needs_review（任何不确定，不自动通过）> no_twin（无可靠孪生，
-    # 整组停止）> two_marks_pending（等人拉框）> completed（四标记草稿就绪）。
+    # 文件夹状态只反映"有没有可行动的结果"，不被单张图的复核项盖住：
+    # 有草稿 → two_marks_pending / completed；没草稿但有配对待复核 → needs_review；
+    # 其余 → no_twin。needs_review 明细与 n_needs_review 单独给出，不进状态优先级。
+    # 要求分割却有草稿没出 JSON，则不能报 completed。
     has_drafts = bool(report["four_marks_drafts"] or report["two_marks_pending"])
-    if report["needs_review"]:
+    pair_review = any(e["status"] == "ambiguous" or e.get("classification") == "needs_review"
+                      for e in pairs)
+    seg_incomplete = segment and any(not d["segmented"] for d in report["four_marks_drafts"])
+    if has_drafts:
+        if seg_incomplete:
+            report["status"] = "needs_review"
+        elif report["two_marks_pending"]:
+            report["status"] = "two_marks_pending"
+        else:
+            report["status"] = "completed"      # 机器通过 ≠ 人工确认
+    elif pair_review:
         report["status"] = "needs_review"
-    elif not has_drafts:
-        report["status"] = "no_twin"
-    elif report["two_marks_pending"]:
-        report["status"] = "two_marks_pending"
     else:
-        report["status"] = "completed"      # 机器通过 ≠ 人工确认
+        report["status"] = "no_twin"
+    report["n_needs_review"] = len(report["needs_review"])
 
     report = _jsonable(report)
     out = Path(out_dir).resolve() if out_dir is not None else DEFAULT_OUT_ROOT / d.name

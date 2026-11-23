@@ -12,6 +12,7 @@ status="duplicate"，绝不算孪生、不进训练集。
 本模块所有阈值均为候选启发式，**未经真值验证**，只作机器候选，
 不构成配对/标记检测准确率的声明。
 """
+import math
 import re
 from collections import Counter
 from datetime import datetime
@@ -52,6 +53,10 @@ GUARD_THIN_MIN_SIDE = 12         # 双保险：细长判定的短边上限（实
 GUARD_EDGE_FRAC = 0.12           # 双保险：暖色块贴 ROI 底部此比例 → 读数/界面带，不算血流
 GUARD_EDGE_PX = 16               # 双保险：暖色块贴 ROI 左/右边缘此像素 → 界面元素，不算血流
 GUARD_DIFF_WARM_MIN_PX = 30      # 双保险：差分区域内暖色像素绝对数下限
+COOL_BLOB_MIN_AREA = 200         # 青/蓝色像素只有成"紧实大块"才算血流证据（面积下限）
+COOL_BLOB_MIN_FILL = 0.3         # 紧实判定：连通块面积 / 外接框面积（细线、文字、十字远低于此）
+UI_REPEAT_TOL_PX = 8             # 同一位置在多个配对中重复出现的容差（实测 P004 界面块 133,520 与 133,524）
+UI_REPEAT_MIN_PAIRS = 2          # 至少在这么多个不同配对里重复才判界面元素
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +65,26 @@ GUARD_DIFF_WARM_MIN_PX = 30      # 双保险：差分区域内暖色像素绝对
 
 def _channels(img_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return (img_bgr[..., i].astype(np.int16) for i in range(3))
+
+
+def _cool_ui_mask(color_mask: np.ndarray, b: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """青/蓝色（B-R>WARM_MARGIN）里"不像血流"的像素：细线、文字、十字、小图标。
+
+    实测 P004 有 12/37 帧仅因青色界面元素（彩色像素 89–100% 为青/蓝、暖色 0）
+    而被转人工。蓝色血流是紧实大块，青色叠加物是细笔画；按连通块面积与
+    填充率区分。紧实大块不在此返回（仍计入彩色，宁可转人工）。
+    """
+    cool = color_mask & ((b - r) > WARM_MARGIN)
+    if not cool.any():
+        return np.zeros(color_mask.shape, bool)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(cool.astype(np.uint8))
+    compact = np.zeros(n, bool)
+    for k in range(1, n):
+        area = int(stats[k, cv2.CC_STAT_AREA])
+        bw, bh = int(stats[k, cv2.CC_STAT_WIDTH]), int(stats[k, cv2.CC_STAT_HEIGHT])
+        compact[k] = (area >= COOL_BLOB_MIN_AREA and min(bw, bh) > GUARD_THIN_MIN_SIDE
+                      and area / max(bw * bh, 1) >= COOL_BLOB_MIN_FILL)
+    return cool & ~compact[labels]
 
 
 def color_screen(img_bgr: np.ndarray) -> dict:
@@ -75,7 +100,7 @@ def color_screen(img_bgr: np.ndarray) -> dict:
     本函数只能挡"彩色占比高且明显偏暖"的情形，其余转人工。
     """
     if img_bgr.ndim == 2:
-        return {"color_frac": 0.0, "n_color_px": 0, "largest_blob_area": 0,
+        return {"color_frac": 0.0, "n_color_px": 0, "n_cool_ui_px": 0, "largest_blob_area": 0,
                 "largest_blob_center": None, "warm_frac": 0.0, "status": "pass"}
     if img_bgr.ndim != 3 or img_bgr.shape[2] != 3:
         raise ValueError("img_bgr 必须是灰阶或三通道 BGR ndarray")
@@ -85,7 +110,9 @@ def color_screen(img_bgr: np.ndarray) -> dict:
     crop = img_bgr[y1:y2, x1:x2]
     b, g, r = _channels(crop)
     chroma = np.maximum(np.maximum(abs(r - g), abs(g - b)), abs(r - b))
-    color_mask = (chroma > CHROMA)
+    raw_mask = (chroma > CHROMA)
+    ui_mask = _cool_ui_mask(raw_mask, b, r)          # 青色界面笔画不计入彩色占比
+    color_mask = raw_mask & ~ui_mask
     n_color = int(color_mask.sum())
     color_frac = n_color / max(chroma.size, 1)
     largest_area, largest_center = 0, None
@@ -106,6 +133,7 @@ def color_screen(img_bgr: np.ndarray) -> dict:
     else:
         status = "pass"
     return {"color_frac": round(color_frac, 6), "n_color_px": n_color,
+            "n_cool_ui_px": int(ui_mask.sum()),
             "largest_blob_area": largest_area, "largest_blob_center": largest_center,
             "warm_frac": round(warm_frac, 4), "status": status}
 
@@ -429,6 +457,39 @@ def diff_marks(a_bgr: np.ndarray, b_bgr: np.ndarray, roi) -> list[dict]:
             "kind": it["kind"], "area": it["area"], "symmetry": it["symmetry"],
         })
     return marks
+
+
+def flag_repeated_marks(marks_per_pair: list[list[dict]],
+                        tol: float = UI_REPEAT_TOL_PX,
+                        min_pairs: int = UI_REPEAT_MIN_PAIRS) -> list[dict]:
+    """同一文件夹内，中心坐标在 tol 像素内重复出现于 ≥min_pairs 个不同配对的
+    cross/unknown 标记 → 固定位置的界面元素（真十字不会在每次测量里落同一点）。
+
+    就地把这些标记的 kind 改为 "ui_repeat"（不再计入十字/未知），并返回
+    [{"center", "n_pairs"}] 供报告留痕。只有 1 个配对时无从判断，原样放行。
+    先全部判定再统一改写，避免改写顺序影响结果。
+    """
+    flagged = []
+    for i, marks in enumerate(marks_per_pair):
+        for m in marks:
+            if m["kind"] not in ("cross", "unknown"):
+                continue
+            hit = {i}
+            for j, other in enumerate(marks_per_pair):
+                if j == i:
+                    continue
+                if any(o["kind"] in ("cross", "unknown")
+                       and math.hypot(o["center"][0] - m["center"][0],
+                                      o["center"][1] - m["center"][1]) <= tol
+                       for o in other):
+                    hit.add(j)
+            if len(hit) >= min_pairs:
+                flagged.append((m, len(hit)))
+    out = []
+    for m, n in flagged:
+        m["kind"] = "ui_repeat"
+        out.append({"center": list(m["center"]), "n_pairs": n})
+    return out
 
 
 # ---------------------------------------------------------------------------

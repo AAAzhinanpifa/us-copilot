@@ -106,6 +106,141 @@ class TestColorScreen(_Case):
         self.assertIsNotNone(s["largest_blob_center"])
 
 
+def draw_cyan_ui(img):
+    """铺满画面的青色细线/刻度（界面元素）：彩色像素远超 0.4%，但全是细笔画。"""
+    for y in range(80, 400, 24):
+        cv2.line(img, (90, y), (550, y), (230, 230, 40), 2)
+
+
+def draw_blue_flow(img, cx=400, cy=300, radius=30):
+    """蓝色血流斑块（紧实大块，B-R>15、暖色占比 0）。"""
+    cv2.circle(img, (cx, cy), radius, (230, 80, 30), -1)
+
+
+class TestCoolUiScreen(_Case):
+    def test_thin_cyan_ui_strokes_do_not_trigger_review(self):
+        img = make_base()
+        draw_cyan_ui(img)
+        s = twin_matching.color_screen(img)
+        self.assertEqual(s["status"], "pass")
+        self.assertGreater(s["n_cool_ui_px"], 0)
+        self.assertLess(s["color_frac"], twin_matching.COLOR_FRAC_REVIEW)
+
+    def test_compact_blue_blob_still_needs_review(self):
+        img = make_base()
+        draw_blue_flow(img)
+        s = twin_matching.color_screen(img)
+        self.assertEqual(s["status"], "needs_review")      # 蓝色血流不能被当界面放行
+        self.assertEqual(s["warm_frac"], 0.0)
+
+    def test_cyan_cross_and_text_overlay_pass_in_pipeline(self):
+        folder = self.root / "P920"
+        folder.mkdir()
+        img = make_base()
+        draw_cyan_ui(img)
+        cv2.imwrite(str(folder / CLEAN), img)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["color_review"], [])
+        self.assertEqual(r["n_needs_review"], 0)
+
+
+class TestFolderStatusSemantics(_Case):
+    def test_stray_color_review_does_not_mask_no_twin(self):
+        folder = self.root / "P921"
+        folder.mkdir()
+        flow = make_base(seed=7)
+        draw_blue_flow(flow)
+        cv2.imwrite(str(folder / "20250106151500000.png"), flow)
+        cv2.imwrite(str(folder / "20250106161500000.png"), make_base(seed=8))
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["status"], "no_twin")           # 不被单张彩色复核盖住
+        self.assertEqual(r["n_needs_review"], 1)
+        self.assertEqual(r["needs_review"][0]["reasons"], ["entry_color_needs_review"])
+
+    def test_stray_color_review_does_not_mask_drafts(self):
+        folder = write_twin_folder(self.root / "P922", CROSS4)
+        flow = make_base(seed=9)
+        draw_blue_flow(flow)
+        cv2.imwrite(str(folder / "20250106161500000.png"), flow)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["status"], "completed")
+        self.assertEqual(len(r["four_marks_drafts"]), 1)
+        self.assertEqual(r["n_needs_review"], 1)
+
+    def test_ambiguous_pair_alone_is_needs_review(self):
+        # 只有待复核配对、没有草稿 → needs_review（不是 no_twin）
+        folder = self.root / "P923"
+        folder.mkdir()
+        base = make_base()
+        measured = base.copy()
+        for cx, cy in CROSS4:
+            draw_cross(measured, cx, cy)
+        cv2.imwrite(str(folder / "20250106151900133.png"), base)
+        cv2.imwrite(str(folder / "20250106151905133.png"), base.copy())
+        cv2.imwrite(str(folder / MEASURED), measured)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["status"], "needs_review")
+        self.assertGreaterEqual(r["n_needs_review"], 1)
+
+    def test_segment_requested_but_failed_is_not_completed(self):
+        folder = write_twin_folder(self.root / "P924", CROSS4)
+        folder_pipeline.run_folder(folder, self.out / "1", segment=True, label="mass")
+        r = folder_pipeline.run_folder(folder, self.out / "2", segment=True, label="mass")
+        self.assertEqual(r["status"], "needs_review")      # JSON 已存在 → 不覆盖，且不报 completed
+
+
+UI_XY = (160, 360)    # 固定位置的界面元素（每个配对里都画在这附近）
+
+
+def write_two_pairs_with_ui(folder: Path):
+    """两个互相隔开 >60s 的孪生配对；每个测量帧在固定位置多一个十字状界面元素。"""
+    write_twin_folder(folder, CROSS4 + [UI_XY], seed=7,
+                      clean_name="20250106151900133.png",
+                      measured_name="20250106151910294.png")
+    shifted = [(x - 20, y - 40) for x, y in CROSS4]
+    write_twin_folder(folder, shifted + [(UI_XY[0] + 3, UI_XY[1] - 2)], seed=8,
+                      clean_name="20250106153000133.png",
+                      measured_name="20250106153010294.png")
+    return shifted
+
+
+class TestRepeatedUiMarks(_Case):
+    def test_repeated_position_is_filtered_across_pairs(self):
+        folder = self.root / "P925"
+        shifted = write_two_pairs_with_ui(folder)
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual([p["classification"] for p in r["pairs"]], ["four_marks", "four_marks"])
+        self.assertEqual(len(r["four_marks_drafts"]), 2)
+        self.assertEqual(len(r["ui_repeat_marks"]), 2)     # 每个配对各一个，留痕可查
+        boxes = sorted(d["box"] for d in r["four_marks_drafts"])
+        self.assertIn(CROSS4_BOX, boxes)
+        xs, ys = zip(*shifted)
+        self.assertIn([min(xs), min(ys), max(xs), max(ys)], boxes)
+        for p in r["pairs"]:
+            self.assertEqual(sum(m["kind"] == "ui_repeat" for m in p["marks"]), 1)
+
+    def test_single_pair_cannot_be_judged_so_not_filtered(self):
+        folder = write_twin_folder(self.root / "P926", CROSS4 + [UI_XY])
+        r = folder_pipeline.run_folder(folder, self.out)
+        self.assertEqual(r["ui_repeat_marks"], [])
+        self.assertEqual(r["pairs"][0]["classification"], "needs_review")   # 5 个 → 转人工
+        self.assertEqual(r["four_marks_drafts"], [])
+
+    def test_flag_repeated_marks_unit(self):
+        def mk(*pts, kind="cross"):
+            return [{"center": p, "kind": kind} for p in pts]
+        a = mk((100, 100), (300, 300)) + mk((50, 50), kind="text")
+        b = mk((104, 97), (500, 500))
+        c = mk((700, 700))
+        flagged = twin_matching.flag_repeated_marks([a, b, c])
+        self.assertEqual(len(flagged), 2)                  # a、b 里各一个
+        self.assertEqual(a[0]["kind"], "ui_repeat")
+        self.assertEqual(b[0]["kind"], "ui_repeat")
+        self.assertEqual((a[1]["kind"], b[1]["kind"], c[0]["kind"]), ("cross",) * 3)
+        self.assertEqual(a[2]["kind"], "text")             # text 不参与
+        self.assertEqual(twin_matching.flag_repeated_marks([a]), [])
+
+
 class TestFourMarks(_Case):
     def test_clean_measured_pair_four_marks_box(self):
         folder = write_twin_folder(self.root / "P900", CROSS4)
