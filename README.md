@@ -54,6 +54,26 @@ $PY scripts/ref_review.py P001 --port 8765     # 人工复核异常/不确定（
 `machine_auto` 的 confirmation_source 只表示机器通过，**不是人工确认，也不是独立真值**；未检出是暂不入选，不是确定无医生提示。
 入口：`data/_qc/caliper_auto_v1/LATEST.txt` → 该次 `summary.json` 与各患者 `index.html`。禁止提交/上传真实影像。
 
+## 文件夹级一键标注流水线
+
+规则唯一来源：`docs/一键标注流水线_入口与分流规则_20261123.md`（实现其 §5 第 1–4 步；查看页与人工环节未做）。
+
+```bash
+$PY -m us_copilot_core.cli folder-pipeline data/patients/P005 data/patients/P004   # 只产报告与候选
+$PY -m us_copilot_core.cli folder-pipeline data/patients/P005 --segment --label mass
+# --segment 必须同时给 --label（mass/cystic/mixed），否则报错；报告默认落 data/_qc/folder_pipeline/
+```
+
+流程（每文件夹独立）：暖色/彩色筛查（中央区口径，青色十字不算暖色）→ `suggest_roi` → 孪生配对
+（同尺寸+时间戳 ≤60s 召回，稀疏差分判定；`frac_gt12==0` 是副本不算孪生；一对多 → ambiguous）→
+差分标记计数（十字/文字分类，双保险色度复核）→ 四标记出候选框（`crosses_to_boxes`），
+两标记只记两端点 **pending、禁止自动组框** → `--segment` 时仅对四标记对在 clean_twin 上 `preannotate`。
+
+文件夹状态：`completed` / `two_marks_pending` / `no_twin` / `needs_review`；排除只写报告不删原图。
+所有阈值均为候选启发式（未经真值验证）；机器通过 ≠ 人工确认。
+真实数据冒烟（2026-11-23，只读）：P005 = 2 四标记 + 2 两标记 + 1 彩色排除，与 AGENTS.md 实测一致；
+P004 有一对因重复文件判 ambiguous（规则要求一对多不自动通过，去重后重跑即可）。
+
 ## 回归测试
 
 ```bash

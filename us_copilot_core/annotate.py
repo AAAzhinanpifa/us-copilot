@@ -56,12 +56,16 @@ def _check_lesions(lesions) -> list[dict]:
 
 
 def preannotate(patient_dir: str | Path, lesions: list[dict],
-                image: str | Path | None = None, overwrite: bool = False) -> dict:
+                image: str | Path | None = None, overwrite: bool = False,
+                require_reference: bool = True) -> dict:
     """对单帧做预标注并落成 labelme JSON。
 
     lesions：[{"label": "mass", "box": [x1,y1,x2,y2]}, ...]，一个元素一个病灶。
     box 为报告 caliper 框，原图像素坐标；medsam2 后端必须给，stub 可省（仅链路验证）。
     image 缺省 = 报告参照帧（ref/ 下第一张），不会扫全部未标注图。
+    require_reference=False 且显式传 image 时跳过"无参照图"检查：
+    folder_pipeline 的输入文件夹（PDF+散图）可能没有 ref/，但分割目标
+    （孪生帧）已经由配对环节给出，不适用参照图门禁；默认行为不变。
 
     返回 {status, image, json_path, n_shapes, backend, lesions: [...], empty_lesions: [...]}：
     - saved：所有病灶都出了轮廓；
@@ -72,7 +76,8 @@ def preannotate(patient_dir: str | Path, lesions: list[dict],
     backend = infer.get_backend()
     rep = report_mod.read_report(d)
     if not rep["ref_images"]:
-        raise NoReferenceError(f"{d.name} 无参照图（n_ref=0）。先确认报告标注形式，不要盲标。")
+        if image is None or require_reference:
+            raise NoReferenceError(f"{d.name} 无参照图（n_ref=0）。先确认报告标注形式，不要盲标。")
     lesions = _check_lesions(lesions)
     target = _resolve_image(d, image) if image else Path(rep["ref_images"][0])
     out_json = target.with_suffix(".json")

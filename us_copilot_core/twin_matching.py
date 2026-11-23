@@ -1,0 +1,508 @@
+"""孪生帧配对与差分标记（纯 core，供 folder_pipeline 编排）。
+
+规则来源：docs/一键标注流水线_入口与分流规则_20261123.md §3 C/D 步与
+AGENTS.md 2026-11-20 实测：真正的无十字原图是"测量前几秒存的孪生帧"，
+判据是**差异稀疏**（中心区差值中位数与 p90=0，差 >12 像素占比 <0.5%），
+不是相关系数；相关系数只可作召回辅助，本实现召回只按尺寸+时间戳邻近，
+不使用相关系数决定配对。
+
+孪生 ≠ 副本：frac_gt12==0 是同一张图的两份副本（含 PDF 嵌入件副本），
+status="duplicate"，绝不算孪生、不进训练集。
+
+本模块所有阈值均为候选启发式，**未经真值验证**，只作机器候选，
+不构成配对/标记检测准确率的声明。
+"""
+import re
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import qc
+from .reference import suggest_roi
+
+# --- 阈值（候选启发式，未经真值验证；只作候选信号，不自动判死）---
+CHROMA = qc.COLOR_CHROMA          # 复用 qc 的彩色判据：三通道最大差 > 40 算"有颜色"
+WARM_MARGIN = 15                  # R-B > 此值算暖色；B-R > 此值算青色（caliper/界面）
+COLOR_FRAC_EXCLUDE = 0.005        # 彩色像素占比 ≥ 0.5% 且过半是暖色 → exclude_color
+WARM_FRAC_EXCLUDE = 0.5           # 彩色像素中暖色占比 ≥ 此值才直接排除
+COLOR_FRAC_REVIEW = 0.004         # 有颜色但不足以上 → needs_review（青色十字通常 < 0.4%）
+TWIN_DT_MAX = 60.0                # 时间戳邻近召回：|Δt| ≤ 60s
+ROI_IOU_MIN = 0.5                 # 两图 ROI 交集占比如此以下视为构图不同，跳过该对
+SPARSE_FRAC_MAX = 0.005           # 孪生判据：差 >12 像素占比 < 0.5%
+SPARSE_CENTER = (0.1, 0.9)        # 中心区（中位数/p90 在此区域上算，避开边缘界面差异）
+DIFF_THRESH = 12                  # 差分阈值（与孪生判据同口径）
+MIN_BLOCK_AREA = 6                # 差分小块最小面积，去孤立噪声
+MARK_CLUSTER_GAP = 12             # 邻近块聚成标记的最大间距（中心断开的 × 各块间距 ~5px）
+CROSS_MIN_SIDE, CROSS_MAX_SIDE = 6, 90    # 十字标记的外接框边长范围
+CROSS_ASPECT = (0.5, 2.0)         # 十字标记外接框长宽比范围（刻度尺/文字条更细长）
+CROSS_SYMMETRY_MIN = 0.55         # 标记块膨胀后绕中心 180° 自对称比例（JPEG 碎片真十字实测 ~0.62-0.94）
+SYMMETRY_DILATE = 3               # 对称性检验前先膨胀的核宽（合并 JPEG/反锯齿碎片）
+TEXT_ASPECT = 3.2                 # 长宽比超过此值视为文字/读数条
+BOTTOM_TEXT_FRAC = 0.06           # 标记中心落在 ROI 底部此比例内 → 读数文字
+LETTER_NEAR_PX = 60               # 距十字标记此范围内的非十字小块 → 旁侧字母
+LETTER_MAX_SIDE = 20              # 旁侧字母判定：小块最大边长上限
+LETTER_MAX_AREA = 90              # 旁侧字母判定：小块面积上限
+EDGE_TEXT_PX = 16                 # 贴 ROI 左/右边缘的块 → 侧边标尺/界面元素，不算十字
+GUARD_WARM_BLOB_MIN = 200        # 双保险：ROI 内暖色连通块面积下限（血流斑块是紧实块）
+GUARD_THIN_ASPECT = 3.0          # 双保险：细长比超过此值且短边很小的暖色块是界面文字/logo
+GUARD_THIN_MIN_SIDE = 12         # 双保险：细长判定的短边上限（实测 P004 底部橙色 logo 33×10）
+GUARD_EDGE_FRAC = 0.12           # 双保险：暖色块贴 ROI 底部此比例 → 读数/界面带，不算血流
+GUARD_EDGE_PX = 16               # 双保险：暖色块贴 ROI 左/右边缘此像素 → 界面元素，不算血流
+GUARD_DIFF_WARM_MIN_PX = 30      # 双保险：差分区域内暖色像素绝对数下限
+
+
+# ---------------------------------------------------------------------------
+# A 步 / 双保险：暖色与彩色筛查
+# ---------------------------------------------------------------------------
+
+def _channels(img_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return (img_bgr[..., i].astype(np.int16) for i in range(3))
+
+
+def color_screen(img_bgr: np.ndarray) -> dict:
+    """暖色/彩色筛查（规则文档 §3 A）。
+
+    只看中央区域（复用 qc.COLOR_CENTER 口径）：实测 P004 灰阶帧全图彩色占比
+    4–5% 全来自边缘彩色界面边框，中央区仅 ~0.1%；全图口径会把整位患者的
+    灰阶帧误拦。统计中央区彩色像素占比、最大彩色连通块面积/质心（质心为
+    原图全坐标）、彩色像素中暖色占比（R-B>15；B-R>15 的青色 caliper 十字/
+    界面图标与黑白不算暖色）。
+    status ∈ "exclude_color" | "needs_review" | "pass"。
+    阈值是候选启发式，未经真值验证：实测已有低于 1% 的明显彩色多普勒图，
+    本函数只能挡"彩色占比高且明显偏暖"的情形，其余转人工。
+    """
+    if img_bgr.ndim == 2:
+        return {"color_frac": 0.0, "n_color_px": 0, "largest_blob_area": 0,
+                "largest_blob_center": None, "warm_frac": 0.0, "status": "pass"}
+    if img_bgr.ndim != 3 or img_bgr.shape[2] != 3:
+        raise ValueError("img_bgr 必须是灰阶或三通道 BGR ndarray")
+    h, w = img_bgr.shape[:2]
+    y1, y2 = int(h * qc.COLOR_CENTER[0]), int(h * qc.COLOR_CENTER[1])
+    x1, x2 = int(w * qc.COLOR_CENTER[0]), int(w * qc.COLOR_CENTER[1])
+    crop = img_bgr[y1:y2, x1:x2]
+    b, g, r = _channels(crop)
+    chroma = np.maximum(np.maximum(abs(r - g), abs(g - b)), abs(r - b))
+    color_mask = (chroma > CHROMA)
+    n_color = int(color_mask.sum())
+    color_frac = n_color / max(chroma.size, 1)
+    largest_area, largest_center = 0, None
+    if n_color:
+        n, _, stats, centroids = cv2.connectedComponentsWithStats(
+            color_mask.astype(np.uint8))
+        for k in range(1, n):
+            if stats[k, cv2.CC_STAT_AREA] > largest_area:
+                largest_area = int(stats[k, cv2.CC_STAT_AREA])
+                largest_center = [int(round(centroids[k][0] + x1)),
+                                  int(round(centroids[k][1] + y1))]   # 还原全坐标
+    warm = color_mask & ((r - b) > WARM_MARGIN)
+    warm_frac = int(warm.sum()) / n_color if n_color else 0.0
+    if color_frac >= COLOR_FRAC_EXCLUDE and warm_frac >= WARM_FRAC_EXCLUDE:
+        status = "exclude_color"   # 暖色血流区优先判排除（只写报告，不删原图）
+    elif color_frac >= COLOR_FRAC_REVIEW:
+        status = "needs_review"     # 不确定的暖色/彩色图：不进入后续自动分割
+    else:
+        status = "pass"
+    return {"color_frac": round(color_frac, 6), "n_color_px": n_color,
+            "largest_blob_area": largest_area, "largest_blob_center": largest_center,
+            "warm_frac": round(warm_frac, 4), "status": status}
+
+
+def _warm_mask(img_bgr: np.ndarray) -> np.ndarray:
+    """暖色像素 mask（彩色且 R-B>15）；青色与黑白不算。"""
+    if img_bgr.ndim == 2:
+        return np.zeros(img_bgr.shape, bool)
+    b, g, r = _channels(img_bgr)
+    chroma = np.maximum(np.maximum(abs(r - g), abs(g - b)), abs(r - b))
+    return (chroma > CHROMA) & ((r - b) > WARM_MARGIN)
+
+
+def _gray(img: np.ndarray) -> np.ndarray:
+    return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+
+# ---------------------------------------------------------------------------
+# 孪生判据：稀疏差分
+# ---------------------------------------------------------------------------
+
+def sparse_diff_stats(a_gray: np.ndarray, b_gray: np.ndarray) -> dict:
+    """孪生判据的差分统计：中心区差值中位数、p90，全图差 >12 像素占比。
+
+    孪生判据（AGENTS.md 2026-11-20 实测）：中心区中位数与 p90=0、
+    frac_gt12 < 0.5%（差分只集中在十字/字母/读数等叠加物）。
+    """
+    if a_gray.ndim != 2 or b_gray.ndim != 2 or a_gray.shape != b_gray.shape:
+        raise ValueError("a_gray/b_gray 必须是同尺寸的二维灰阶图")
+    diff = np.abs(a_gray.astype(np.int16) - b_gray.astype(np.int16))
+    h, w = diff.shape
+    center = diff[int(h * SPARSE_CENTER[0]):int(h * SPARSE_CENTER[1]),
+                  int(w * SPARSE_CENTER[0]):int(w * SPARSE_CENTER[1])]
+    center = center if center.size else diff
+    return {"median": float(np.median(center)),
+            "p90": float(np.percentile(center, 90)),
+            "frac_gt12": round(float((diff > DIFF_THRESH).mean()), 6)}
+
+
+# ---------------------------------------------------------------------------
+# 召回与配对
+# ---------------------------------------------------------------------------
+
+_TS_RE = re.compile(r"(?<!\d)(\d{14})(\d{0,3})(?!\d)")
+
+
+def parse_timestamp(name: str) -> float | None:
+    """从文件名解析拍摄时间（形如 20250106151910294 = YYYYMMDDHHMMSS[mmm]）。
+
+    解析不出返回 None（如 PDF 嵌入件 pdf_xxx_0017.jpg）。
+    """
+    m = _TS_RE.search(Path(name).stem)
+    if not m:
+        return None
+    try:
+        dt = datetime.strptime(m.group(1), "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+    ms = int(m.group(2)) if m.group(2) else 0
+    return dt.timestamp() + ms / 1000.0
+
+
+def _roi_iou(a: list, b: list) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix = max(0, min(ax2, bx2) - max(ax1, bx1))
+    iy = max(0, min(ay2, by2) - max(ay1, by1))
+    inter = ix * iy
+    union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _order_pair(a: Path, b: Path, times, a_img, b_img, roi):
+    """判定配对里谁是 measured（带叠加物的测量帧）：时间戳晚者优先；
+    无时间戳时用"更亮差分像素多的一侧"（十字/文字是叠加的亮物）。
+    """
+    ta, tb = times.get(a), times.get(b)
+    if ta is not None and tb is not None:
+        return (a, b) if ta >= tb else (b, a)
+    x1, y1, x2, y2 = roi
+    ga = _gray(a_img[y1:y2, x1:x2]).astype(np.int16)
+    gb = _gray(b_img[y1:y2, x1:x2]).astype(np.int16)
+    return (a, b) if int(((ga - gb) > DIFF_THRESH).sum()) >= int(((gb - ga) > DIFF_THRESH).sum()) else (b, a)
+
+
+def find_twin_pairs(image_paths) -> list[dict]:
+    """在候选图里找孪生帧对（规则文档 §3 C）。
+
+    召回 = 同尺寸 + 文件名时间戳 |Δt| ≤ 60s；任一侧解析不出时间戳则同尺寸全配
+    （用于逮住 PDF 嵌入件副本这类无时间戳的同图副本）。相关系数不参与判定。
+    每张先 suggest_roi；两图 ROI 交集占比 < 0.5（构图不同）则跳过该对，
+    否则取 ROI 交集对齐坐标后做稀疏差分：
+    - frac_gt12 == 0                    → "duplicate"（同一张图的两份副本，绝不算孪生）
+    - 0 < frac_gt12 < 0.005 且 median/p90 == 0 → "paired"（measured = 时间晚者）
+    - 一对多/多对一                      → "ambiguous"
+    其余候选对静默淘汰（不进结果）。
+    """
+    paths = []
+    for p in image_paths:
+        p = Path(p)
+        if p not in paths:
+            paths.append(p)
+    imgs, times, rois = {}, {}, {}
+    for p in paths:
+        img = cv2.imread(str(p), cv2.IMREAD_COLOR)
+        if img is None:
+            continue
+        imgs[p] = img
+        times[p] = parse_timestamp(p.name)
+        rois[p] = suggest_roi(img).get("roi")
+
+    items = list(imgs)
+    candidates = []
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, b = items[i], items[j]
+            if imgs[a].shape[:2] != imgs[b].shape[:2]:
+                continue
+            ta, tb = times[a], times[b]
+            if ta is not None and tb is not None and abs(ta - tb) > TWIN_DT_MAX:
+                continue
+            candidates.append((a, b))
+
+    prelim = []
+    for a, b in candidates:
+        ra, rb = rois[a], rois[b]
+        if ra is None or rb is None:
+            continue
+        if ra == rb:
+            roi = ra
+        elif _roi_iou(ra, rb) >= ROI_IOU_MIN:
+            # 孪生帧上的十字/字母会把 suggest_roi 的收紧边界平移几十像素
+            # （实测 P005 四对 IoU 均 0.85）；构图一致 → 取交集对齐两图坐标。
+            roi = [max(ra[0], rb[0]), max(ra[1], rb[1]),
+                   min(ra[2], rb[2]), min(ra[3], rb[3])]
+        else:
+            continue                      # 两图超声有效区构图不同 → 跳过该对
+        stats = sparse_diff_stats(_gray(imgs[a])[roi[1]:roi[3], roi[0]:roi[2]],
+                                  _gray(imgs[b])[roi[1]:roi[3], roi[0]:roi[2]])
+        frac = stats["frac_gt12"]
+        if frac == 0:
+            st = "duplicate"
+        elif (frac < SPARSE_FRAC_MAX and stats["median"] == 0
+              and stats["p90"] == 0):
+            st = "paired"
+        else:
+            continue
+        prelim.append({"a": a, "b": b, "st": st, "stats": stats, "roi": [int(v) for v in roi]})
+
+    partner: Counter = Counter()
+    for e in prelim:
+        if e["st"] == "paired":
+            partner[e["a"]] += 1
+            partner[e["b"]] += 1
+
+    entries = []
+    for e in prelim:
+        a, b, st = e["a"], e["b"], e["st"]
+        status = st
+        if st == "paired" and (partner[a] > 1 or partner[b] > 1):
+            status = "ambiguous"          # 一对多/多对一，禁止取最高分自动通过
+        measured, clean = _order_pair(a, b, times, imgs[a], imgs[b], e["roi"])
+        dt = None
+        if times[a] is not None and times[b] is not None:
+            dt = round(abs(times[a] - times[b]), 3)
+        entries.append({
+            "image_a": str(a), "image_b": str(b),
+            "measured": str(measured) if st != "duplicate" else None,
+            "clean_twin": str(clean) if st != "duplicate" else None,
+            "status": status, "dt_s": dt,
+            "diff": e["stats"], "roi": [int(v) for v in e["roi"]],
+        })
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# 差分标记 = 医生提示候选（规则文档 §3 D）
+# ---------------------------------------------------------------------------
+
+def _cluster_blocks(blocks, gap):
+    """把邻近的差分小块聚成标记（并查集；中心断开的 × 是多个 ~9×9 小块）。
+
+    blocks: [(x1, y1, x2, y2, area)]，ROI 坐标。
+    """
+    parent = list(range(len(blocks)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def merge(i, j):
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[rj] = ri
+
+    for i in range(len(blocks)):
+        for j in range(i + 1, len(blocks)):
+            ax1, ay1, ax2, ay2, _ = blocks[i]
+            bx1, by1, bx2, by2, _ = blocks[j]
+            dx = max(0, max(ax1, bx1) - min(ax2, bx2))
+            dy = max(0, max(ay1, by1) - min(ay2, by2))
+            if max(dx, dy) <= gap:
+                merge(i, j)
+    clusters = {}
+    for i, blk in enumerate(blocks):
+        clusters.setdefault(find(i), []).append(blk)
+    return list(clusters.values())
+
+
+def _classify_cluster(bbox, roi_shape):
+    """按块面积/位置/形状区分十字、旁侧字母与读数文字（启发式，未经真值验证）。
+
+    bbox 为 ROI 坐标下的标记外接框；对称性检验在调用方做。
+    """
+    x1, y1, x2, y2 = bbox
+    w, h = x2 - x1, y2 - y1
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    aspect = w / h if h else float("inf")
+    rh, rw = roi_shape[:2]
+    if aspect > TEXT_ASPECT or 1 / aspect > TEXT_ASPECT or max(w, h) > CROSS_MAX_SIDE:
+        return "text"                     # 细长条/大块 → 读数文字行
+    if cy > rh * (1 - BOTTOM_TEXT_FRAC):
+        return "text"                     # ROI 底部 → 读数栏文字
+    if x1 <= EDGE_TEXT_PX or x2 >= rw - EDGE_TEXT_PX:
+        return "text"                     # 贴 ROI 左/右边缘 → 侧边深度标尺/界面元素
+    if not (CROSS_MIN_SIDE <= w <= CROSS_MAX_SIDE and CROSS_MIN_SIDE <= h <= CROSS_MAX_SIDE
+            and CROSS_ASPECT[0] <= aspect <= CROSS_ASPECT[1]):
+        return "unknown"
+    return "cross"
+
+
+def _cluster_symmetry(diff_mask, bbox) -> float:
+    """标记块膨胀后绕外接框中心 180° 旋转的自对称比例：十字（含中心断开、
+    JPEG 碎片）高；字母/文字低。膨胀用于合并反锯齿碎片，不改变几何形状。"""
+    x1, y1, x2, y2 = bbox
+    patch = diff_mask[y1:y2, x1:x2]
+    total = int(patch.sum())
+    if total == 0:
+        return 0.0
+    d = cv2.dilate(patch, np.ones((SYMMETRY_DILATE, SYMMETRY_DILATE), np.uint8))
+    rot = d[::-1, ::-1]
+    return int((d & rot).sum()) / int(d.sum())
+
+
+def diff_marks(a_bgr: np.ndarray, b_bgr: np.ndarray, roi) -> list[dict]:
+    """两孪生图在 ROI 子图上的差分标记（规则文档 §3 D）。
+
+    |ga-gb|>12 的连通块聚成标记（中心断开的 × 聚成一个）；按块面积/位置/
+    对称性剔除旁侧字母与读数文字。每个标记：
+    {"center": (x, y)（已加回 ROI 偏移、原图全坐标）, "blocks": [...], "kind":
+     "cross"|"text"|"unknown"}。
+    差分得到的是标记候选，不是独立真值。
+    """
+    if a_bgr.shape[:2] != b_bgr.shape[:2]:
+        raise ValueError("两图尺寸不一致，先在召回阶段过滤")
+    x1, y1, x2, y2 = (int(v) for v in roi)
+    ga = _gray(a_bgr[y1:y2, x1:x2])
+    gb = _gray(b_bgr[y1:y2, x1:x2])
+    diff = np.abs(ga.astype(np.int16) - gb.astype(np.int16)) > DIFF_THRESH
+    diff = diff.astype(np.uint8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(diff)
+    blocks = []
+    for k in range(1, n):
+        area = int(stats[k, cv2.CC_STAT_AREA])
+        if area < MIN_BLOCK_AREA:
+            continue
+        bx1 = int(stats[k, cv2.CC_STAT_LEFT])
+        by1 = int(stats[k, cv2.CC_STAT_TOP])
+        bw = int(stats[k, cv2.CC_STAT_WIDTH])
+        bh = int(stats[k, cv2.CC_STAT_HEIGHT])
+        blocks.append((bx1, by1, bx1 + bw, by1 + bh, area))
+    if not blocks:
+        return []
+
+    clusters = _cluster_blocks(blocks, MARK_CLUSTER_GAP)
+    info = []
+    for cluster in clusters:
+        bx1 = min(b[0] for b in cluster)
+        by1 = min(b[1] for b in cluster)
+        bx2 = max(b[2] for b in cluster)
+        by2 = max(b[3] for b in cluster)
+        area = sum(b[4] for b in cluster)
+        sym = _cluster_symmetry(diff, (bx1, by1, bx2, by2))
+        info.append({"bbox": (bx1, by1, bx2, by2), "area": area,
+                     "symmetry": round(sym, 3), "cluster": cluster, "kind": "unknown"})
+
+    # 第一遍：形状/位置初分类；十字候选需通过膨胀后 180° 对称性检验（字母翻转不对称）
+    for it in info:
+        it["kind"] = _classify_cluster(it["bbox"], diff.shape)
+        if it["kind"] == "cross" and it["symmetry"] < CROSS_SYMMETRY_MIN:
+            it["kind"] = "unknown"
+    # 第二遍：旁侧字母/碎块——小块落在更大的十字附近 → text（字母与十字同色，
+    # 不能只按颜色/形状区分；按大小与相对位置剔除，规则文档 D 步）
+    cross_info = [it for it in info if it["kind"] == "cross"]
+    for it in info:
+        if it["kind"] == "text":
+            continue
+        bw = it["bbox"][2] - it["bbox"][0]
+        bh = it["bbox"][3] - it["bbox"][1]
+        cx = (it["bbox"][0] + it["bbox"][2]) / 2
+        cy = (it["bbox"][1] + it["bbox"][3]) / 2
+        near_bigger = any(
+            abs(cx - (c["bbox"][0] + c["bbox"][2]) / 2) <= LETTER_NEAR_PX
+            and abs(cy - (c["bbox"][1] + c["bbox"][3]) / 2) <= LETTER_NEAR_PX
+            and c is not it and c["area"] >= 1.5 * it["area"]
+            for c in cross_info)
+        is_small = max(bw, bh) <= LETTER_MAX_SIDE and it["area"] <= LETTER_MAX_AREA
+        if near_bigger and (is_small or it["kind"] == "unknown"):
+            it["kind"] = "text"
+
+    marks = []
+    for it in sorted(info, key=lambda t: (t["bbox"][1], t["bbox"][0])):
+        bx1, by1, bx2, by2 = it["bbox"]
+        marks.append({
+            "center": (int(round((bx1 + bx2) / 2)) + x1,      # 加回 ROI 偏移 → 原图全坐标
+                       int(round((by1 + by2) / 2)) + y1),
+            "blocks": [{"bbox": [b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1], "area": b[4]}
+                       for b in it["cluster"]],
+            "kind": it["kind"], "area": it["area"], "symmetry": it["symmetry"],
+        })
+    return marks
+
+
+# ---------------------------------------------------------------------------
+# 双保险：配对后的色度复核（规则文档 §3 A 末段）
+# ---------------------------------------------------------------------------
+
+def _warm_blob_hit(warm_mask: np.ndarray, min_area: int | None = None) -> tuple[bool, int, list]:
+    """暖色 mask 里是否存在"像血流斑块"的连通块：面积够大、不是细长文字、
+    不贴 ROI 边缘。
+
+    界面橙色 logo/文字不能拿来排除整对孪生（实测 P004 底部 33×10 横条与
+    20×31 竖条都落在 ROI 底部 ~92% 高度的读数/界面带，上半截会跨过底部带
+    边界）；返回 (是否命中, 最大块面积, 全部块描述)。
+    """
+    mask = warm_mask.astype(np.uint8)
+    mh, mw = mask.shape
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    hit, best, blobs = False, 0, []
+    for k in range(1, n):
+        area = int(stats[k, cv2.CC_STAT_AREA])
+        if area < 20:
+            continue
+        bx = int(stats[k, cv2.CC_STAT_LEFT])
+        by = int(stats[k, cv2.CC_STAT_TOP])
+        bw = int(stats[k, cv2.CC_STAT_WIDTH])
+        bh = int(stats[k, cv2.CC_STAT_HEIGHT])
+        thin = (bw / max(bh, 1) > GUARD_THIN_ASPECT or bh / max(bw, 1) > GUARD_THIN_ASPECT) \
+            and min(bw, bh) <= GUARD_THIN_MIN_SIDE
+        at_edge = (by + bh) >= mh * (1 - GUARD_EDGE_FRAC) \
+            or bx <= GUARD_EDGE_PX or (bx + bw) >= mw - GUARD_EDGE_PX
+        entry = {"area": area, "bbox": [bw, bh], "thin": thin, "at_edge": at_edge}
+        blobs.append(entry)
+        if thin or at_edge:
+            continue          # 细长文字/贴边界面元素：不算血流证据
+        best = max(best, area)
+        if area >= (min_area if min_area is not None else GUARD_WARM_BLOB_MIN):
+            hit = True
+    return hit, best, blobs
+
+
+def pair_color_guard(a_bgr: np.ndarray, b_bgr: np.ndarray, roi) -> dict:
+    """双保险：配对后再对两图 ROI 与差分区域各查一次色度，任一命中暖色即判排除。
+
+    两张同为彩色孪生时差分只剩十字、稀疏判据会通过；小范围血流也可能低于
+    入口面积阈值——这两种情况只能靠配对后的色度复核挡住。判据是暖色连通块
+    （紧实、面积 ≥ GUARD_WARM_BLOB_MIN），细长橙色界面文字/logo 不算命中。
+    """
+    x1, y1, x2, y2 = (int(v) for v in roi)
+    ca = a_bgr[y1:y2, x1:x2]
+    cb = b_bgr[y1:y2, x1:x2]
+    sa, sb = color_screen(ca), color_screen(cb)
+    wa = int(_warm_mask(ca).sum())
+    wb = int(_warm_mask(cb).sum())
+    hit_a, best_a, blobs_a = _warm_blob_hit(_warm_mask(ca))
+    hit_b, best_b, blobs_b = _warm_blob_hit(_warm_mask(cb))
+    ga = _gray(ca).astype(np.int16)
+    gb = _gray(cb).astype(np.int16)
+    diff_region = cv2.dilate(
+        (np.abs(ga - gb) > DIFF_THRESH).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    # 差分区域暖色：只数"像血流"的块（非细长、不贴边），两帧间会闪烁/变化的
+    # 界面元素（如底部橙色 logo 只在其中一帧出现）不算血流证据。
+    _, _, diff_blobs_a = _warm_blob_hit(_warm_mask(ca) & diff_region, GUARD_DIFF_WARM_MIN_PX)
+    _, _, diff_blobs_b = _warm_blob_hit(_warm_mask(cb) & diff_region, GUARD_DIFF_WARM_MIN_PX)
+    dwa = sum(b["area"] for b in diff_blobs_a if not b["thin"] and not b["at_edge"])
+    dwb = sum(b["area"] for b in diff_blobs_b if not b["thin"] and not b["at_edge"])
+    reasons = []
+    if sa["status"] == "exclude_color" or sb["status"] == "exclude_color":
+        reasons.append("roi_color_screen")
+    if hit_a or hit_b:
+        reasons.append("roi_warm_blob")
+    if max(dwa, dwb) >= GUARD_DIFF_WARM_MIN_PX:
+        reasons.append("diff_region_warm")
+    return {"status": "exclude_color" if reasons else "pass",
+            "reasons": reasons,
+            "roi_screens": [sa, sb],
+            "warm_px": [wa, wb], "warm_blob_max_area": [best_a, best_b],
+            "warm_blobs": [blobs_a, blobs_b], "diff_warm_px": [dwa, dwb]}

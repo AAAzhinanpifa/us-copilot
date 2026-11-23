@@ -5,6 +5,7 @@
   python -m us_copilot_core.cli report P001 [--full]
   python -m us_copilot_core.cli preannotate P001 --lesion mass:x1,y1,x2,y2 [--lesion cystic:...] [--image PATH]
   python -m us_copilot_core.cli preannotate P001 --label mass --box x1,y1,x2,y2   # 单病灶简写
+  python -m us_copilot_core.cli folder-pipeline FOLDER [FOLDER...] [--label mass] [--segment] [--out DIR]
   python -m us_copilot_core.cli recycle P001
   python -m us_copilot_core.cli flywheel
 """
@@ -54,17 +55,22 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="us-copilot",
                                  description="超声标注副驾驶（无 agent 路径）")
     ap.add_argument("cmd", choices=["patients", "report", "extract-refs", "ref-review", "caliper-auto",
-                                    "rank", "preannotate", "qc", "recycle", "flywheel"])
-    ap.add_argument("pid", nargs="?", help="患者编号，如 P001")
+                                    "rank", "preannotate", "folder-pipeline", "qc", "recycle",
+                                    "flywheel"])
+    ap.add_argument("pid", nargs="?", help="患者编号（folder-pipeline 为第一个文件夹路径）")
+    ap.add_argument("extra", nargs="*", help="folder-pipeline 的其余文件夹路径")
     ap.add_argument("--lesion", action="append", metavar="LABEL[:x1,y1,x2,y2]",
                     help="一个病灶，可重复；如 --lesion mass:290,160,800,500 "
                          f"--lesion cystic:40,30,90,70（label 取自 {'/'.join(labelme_io.LABELS)}）")
     ap.add_argument("--box", help="单病灶简写：caliper 框 x1,y1,x2,y2，需配 --label")
-    ap.add_argument("--label", help="单病灶简写：label，无缺省值")
+    ap.add_argument("--label", help="单病灶简写：label，无缺省值；folder-pipeline 分割用的 label")
     ap.add_argument("--image", help="要分割或排序的图像路径（缺省=参照帧）")
     ap.add_argument("--group", help="rank 使用的已确认测量组，如 G1；多组时必填")
     ap.add_argument("--port", type=int, default=8765, help="ref-review 本机端口")
     ap.add_argument("--overwrite", action="store_true", help="覆盖已存在的 JSON（先 recycle！）")
+    ap.add_argument("--segment", action="store_true",
+                    help="folder-pipeline：对四标记对跑分割草稿（需同时给 --label）")
+    ap.add_argument("--out", help="folder-pipeline 报告输出目录（缺省 data/_qc/folder_pipeline/）")
     ap.add_argument("--full", action="store_true",
                     help="report 输出全文（含患者身份信息，仅限本机，禁止截图）")
     a = ap.parse_args()
@@ -125,6 +131,29 @@ def main() -> None:
             if r["status"] == "partial":
                 miss = ", ".join(f"第{i + 1}个({r['lesions'][i]['label']})" for i in r["empty_lesions"])
                 print(f"⚠️ 以下病灶没分出轮廓，需人工补画：{miss}")
+
+    elif a.cmd == "folder-pipeline":
+        folders = ([a.pid] if a.pid else []) + list(a.extra or [])
+        if not folders:
+            sys.exit("需要至少一个文件夹路径：folder-pipeline FOLDER [FOLDER...]")
+        if a.segment and not a.label:
+            sys.exit("✋ --segment 需同时给 --label（mass/cystic/mixed）才跑分割；"
+                     "默认只产报告与候选。")
+        from . import folder_pipeline
+        try:
+            total = folder_pipeline.run_folders(folders, a.out,
+                                                segment=a.segment, label=a.label)
+        except ValueError as e:
+            sys.exit(f"✋ {e}")
+        for r in total["folders"]:
+            marks = (f"四标记 {len(r['four_marks_drafts'])} / 两标记 {len(r['two_marks_pending'])} / "
+                     f"彩色排除 {len(r['excluded_color'])} / 需复核 {len(r['needs_review'])}")
+            print(f"{r['folder_id']}：{r['status']}（输入 {r['n_input']} 张，{marks}）"
+                  f"  报告：{r['report_path']}")
+        for f in total["failed"]:
+            print(f"⚠️ {f['folder']} 失败：{f['error']}")
+        print(f"总报告：{total['report_path']}")
+        print("提示：机器候选未经真值验证；两标记保持 pending 等人拉框，不自动分割。")
 
     elif a.cmd == "qc":
         r = qc_mod.qc_patient(patients.safe_pid_dir(_root(), a.pid))
