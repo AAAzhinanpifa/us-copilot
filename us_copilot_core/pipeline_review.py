@@ -26,6 +26,7 @@ from .annotate import preannotate
 
 HUMAN_BOX_SOURCE = "human_box"
 MIN_BOX_SIDE = 8                      # 框的最短边（像素）；更小几乎一定是误拖
+MIN_MACHINE_BOX_SIDE = 20             # 机器候选框最短边下限（两点对角线框曾退化成 0–18px 细线）
 MACHINE_CANDIDATE_SOURCE = "machine_box"    # 无提示候选来源：机器定位器
 # 终审完成 = 人显式接受/否定；needs_final_review / human_edit_requested 都只是机器草稿或待改
 UNPROMPTED_FINAL_STATES = ("human_accepted", "no_lesion", "skip_unannotatable")
@@ -417,6 +418,99 @@ def _segment_unprompted(d: Path, item: dict, box, label: str, report: dict) -> N
         item["segmented"] = True
         item["json_path"] = r["json_path"]
         item["state"] = "needs_final_review"
+
+
+def segment_two_marks(report_path, label: str, *, checkpoint, allow_external_write: bool = False) -> dict:
+    """两标记改机器出框（2026-11-24 规则 §3F）：endpoints 只作位置提示，
+    由 localizer.predict_candidates 出 machine_box → MedSAM2 直接分割草稿。
+
+    - **严禁两点对角线组框、严禁按固定比例把测量线扩成框**：框只能来自定位模型；
+      端点仅用作候选排序参考（到测量线中点最近者优先），以及报告 roi 的超声区约束。
+    - 成功 → state=needs_final_review（机器草稿待终审），machine_box 与后来的
+      human_box（可选人工退回 save_human_box）分开留痕，segment_result/json_path 记录；
+    - 最短边 <20px 的退化候选框跳过；机器无候选 → needs_review（**不算无病灶**）；
+    - 已有 JSON 一律不覆盖（skipped=already_annotated）；写保护同 segment_ready；
+      幂等：已 needs_final_review/已分割/已跳过的条目不重复 attempt。
+    """
+    if not label:
+        raise ValueError("segment 需要显式给 label（mass/cystic/mixed）")
+    if not checkpoint:
+        raise ValueError("两标记机器出框必须显式给定位器 checkpoint")
+    rp = Path(report_path)
+    report = _read(rp)
+    d = Path(report.get("source_dir", "")).resolve()
+    if not d.is_dir():
+        raise FileNotFoundError("报告里的 source_dir 不存在，无法落分割结果")
+    if not allow_external_write and not folder_pipeline._inside_patients_root(d):
+        raise ValueError("segment 会往输入文件夹写 JSON 与中间目录，而它不在 data/patients/ 脱敏目录内；"
+                         "确认可写请传 allow_external_write=True")
+    from . import localizer
+
+    todo = [t for t in report.get("two_marks_pending", [])
+            if t.get("state") not in UNPROMPTED_FINAL_STATES + ("needs_final_review",)
+            and not t.get("segmented") and not t.get("skipped")]
+    n_no_candidate = 0
+    for t in todo:
+        target = t["clean_twin"]
+        names = [t.get("measured"), target]
+        roi = next((e.get("roi") for e in report.get("roi", [])
+                    if e.get("image") == Path(target).name), None)
+        try:
+            cands = localizer.predict_candidates(target, checkpoint, roi=roi)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            report.setdefault("needs_review", []).append(
+                {"pair": names, "reasons": [f"two_marks_localizer_failed:{exc}"]})
+            continue
+        # 端点只作提示：按到测量线中点的距离排序候选；框本身完全由模型给出
+        ends = t.get("endpoints") or []
+        if ends:
+            cx = sum(p[0] for p in ends) / len(ends)
+            cy = sum(p[1] for p in ends) / len(ends)
+            cands = sorted(cands, key=lambda c: (((c["box"][0] + c["box"][2]) / 2 - cx) ** 2
+                                                 + ((c["box"][1] + c["box"][3]) / 2 - cy) ** 2))
+        chosen = next((c for c in cands
+                       if min(c["box"][2] - c["box"][0], c["box"][3] - c["box"][1])
+                       >= MIN_MACHINE_BOX_SIDE), None)
+        if chosen is None:
+            # 机器无候选 ≠ 无病灶：留痕转人工，不产草稿
+            t["state"] = "needs_review"
+            report.setdefault("needs_review", []).append(
+                {"pair": names, "reasons": ["two_marks_no_localizer_candidate"]})
+            n_no_candidate += 1
+            continue
+        t["machine_box"] = {"box": chosen["box"], "score": chosen.get("score"),
+                            "source": MACHINE_CANDIDATE_SOURCE,
+                            "checkpoint": Path(checkpoint).name,
+                            "threshold": chosen.get("threshold"),
+                            "n_candidates": len(cands)}
+        try:
+            r = preannotate(d, lesions=[{"label": label, "box": chosen["box"]}],
+                            image=target, require_reference=False)
+        except FileExistsError:
+            t["skipped"] = "already_annotated"
+            t["json_path"] = str(Path(target).with_suffix(".json"))
+            t["state"] = "needs_final_review"
+            continue
+        except (ValueError, FileNotFoundError, IOError) as exc:
+            report.setdefault("needs_review", []).append(
+                {"pair": names, "reasons": [f"two_marks_segmentation_failed:{exc}"]})
+            continue
+        t["segment_result"] = {"status": r["status"], "backend": r["backend"],
+                               "n_shapes": r["n_shapes"]}
+        if r["status"] in ("empty_mask", "partial"):
+            report.setdefault("needs_review", []).append(
+                {"pair": names, "reasons": [f"two_marks_segmentation_{r['status']}"]})
+        if r.get("json_path"):
+            t["segmented"] = True
+            t["json_path"] = r["json_path"]
+            t["state"] = "needs_final_review"
+    report["n_needs_review"] = len(report.get("needs_review", []))
+    _write(rp, report)
+    return {"n_attempted": len(todo),
+            "n_segmented": sum(1 for t in todo if t.get("segmented")),
+            "n_skipped_existing": sum(1 for t in todo if t.get("skipped")),
+            "n_no_candidate": n_no_candidate,
+            "n_needs_review": len(report.get("needs_review", []))}
 
 
 def segment_unprompted(report_path, label: str, *, allow_external_write: bool = False) -> dict:

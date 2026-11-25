@@ -419,12 +419,20 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - **2026-11-25 再次覆盖上方两标记表述**：两标记也不再人工拉框——两点作位置提示，定位模型出框（`machine_box`）→ MedSAM2 草稿 → 统一终审；严禁两点对角线组框。旧的"两标记人工拉框流程不变"作废，规则文档 §3F 已同步改写。
 
 ### 4.16 无提示图复用已有 BUSBRA 定位器并端到端跑通（2026-11-25，WorkBuddy）
-
 - **已有模型可复用**：读取用户提供的三份 CSV 并到实际文件核验，选 `~/busseg/runs_multiseed/busbra/D_e50_aug_s42/best.pth`（ResUNet34，输入 RGB/0–1/256，严格加载 state）。公开 BUSBRA 测试 Dice=0.90298、IoU=0.83340；这些仅属公开数据，不是同仁泛化指标。`models/localizer/` 是 WorkBuddy 自训轻量实验权重，不作为主路线。
 - **同仁已知框独立核验**：P004/P005 的 8 张孪生干净帧每张均出 1 个候选；候选框与医生框 IoU=0.334–0.750，中位约 0.65。只取 P005 两张已人工处理图做 MedSAM2 敏感性：机器粗框直接分割对当前轮廓 IoU=0.908/0.525（再放大 1.2/1.4 倍反而更差），样本极小，不能当通用准确率。
 - **实现**：新增 `localizer.py`（粗定位、掩膜转框）、`localizer_model.py`（core 网络，禁止 import scripts）、`scripts/predict_unprompted.py`（只写候选，不碰原图）、`scripts/train_localizer.py`（公开数据冷启动实验）、`tests/test_localizer.py`、`tests/test_unprompted_review.py`；`pipeline_review.py`/页面增加机器候选注入、`segment_unprompted` 机器直分、`needs_final_review` 终审、accept/edit/no_lesion/retry 留痕。同图多候选合并为一次多病灶 preannotate，不能因已有 JSON 静默漏第二病灶。
 - **真实脱敏副本实测**：P010 8 张无提示图 → 7 个候选、6 张有候选、2 张未检出 → 6 张 MedSAM2 JSON（其中一张两个 shape），全部 `needs_final_review`；未人工终审。候选页只读本机原图+轮廓，不上传；原桌面数据未改。
 - **口径**：用户定稿“不逐张确认机器框，最后统一审查全部标注图”。`no_twin` 只表示无孪生自动链路，不再等于文件夹无需处理；无候选不等于人工判无病灶。必须分开报告机器候选、机器草稿、人工终审。
+
+### 4.17 P4 两标记机器出框 / P5 非超声闸门 / P6 抽稀固化（2026-11-26，pipeline-dev）
+
+- **P4 两标记改机器出框**：`pipeline_review.py` 新增 `segment_two_marks(report_path,label,*,checkpoint,allow_external_write=False)`。`endpoints` 只作提示（报告 roi 约束 + 候选按到测量线中点距离排序），调 `localizer.predict_candidates(clean_twin, checkpoint, roi=...)` 出 `machine_box` → 直接 MedSAM2 草稿 → `state=needs_final_review`。**严禁两点对角线组框/固定比例扩框**；最短边 <20px 的退化候选跳过（`MIN_MACHINE_BOX_SIDE=20`）；机器无候选 → `needs_review`（不算无病灶）；`machine_box` 与旧 `save_human_box` 的 `human_box` 分离留痕（旧接口保留作可选人工退回）；已有 JSON 不覆盖、幂等。`segment_ready` 两标记/四标记行为不变。
+- **P5 非超声图闸门**：`twin_matching.non_ultrasound_screen`（亮像素 >220 占比 >25% → `exclude_non_ultrasound`（文字报告）；暗像素 <40 占比 >70% → 同判（黑边/空图）；亮像素 >15% 或暗像素 >55% 且 std<4 → needs_review 拿不准不静默丢）。`run_folder` 在 A 步彩色排除**之前**接入，报告新增 `excluded_non_ultrasound` 字段，这些图不进定位/配对/MedSAM2，只写报告不删原图。
+- **P6 抽稀固化到分割出口**：`labelme_io.simplify_polygon` 等弧长重采样到约 20 点（`SIMPLIFY_MAX_POINTS=20`），`preannotate` 在 mask_to_polygon 后统一调用（segment_unprompted/segment_two_marks 同走此出口），lesions 记录 `n_points_raw/n_points`；主 JSON 与 `_ai_original` 由 save_annotation 写同一份顶点，天然同步，recycle 不把抽稀记成人工修正。不覆盖已有人工 JSON。
+- **测试**：新增 `tests/test_pipeline_p4_p5_p6.py` 15 项（P5 五项：文字报告/大黑边排除、正常超声不误排、亮块 needs_review、run_folder 端到端；P4 六项：机器草稿+来源分离、无候选转 needs_review、退化框拒绝、端点仅排序、已有 JSON 与 human_box 不覆盖、checkpoint/写保护；P6 四项：等弧长采样与 IoU≥0.93、短轮廓不动、preannotate 点数≤25 且基线一致、segment_unprompted 同抽稀）。全部 tmp_path 合成图，定位器用 mock 不依赖真实权重。
+- **实测数字**：全量 `US_TEST_REAL_DATA=0 US_TEST_MEDSAM2=0 US_BACKEND=stub pytest tests -q` = **322 passed + 3 skipped + 164 subtests 全绿**。未跑真实患者影像；模型框 IoU 0.736/0.674 沿用 §4.14.1（P005 两张、用户手画框真值，样本仅 2 张），**不是准确率**。
+- **仍未校准**：NON_US_* 阈值（220/25%、40/70%、15% review、55%+std<4）、MIN_MACHINE_BOX_SIDE=20、SIMPLIFY_MAX_POINTS=20、候选按端点距离排序仅是提示不是定位约束；15 份 397 草稿中 62 张非超声的下降幅度未复测（真实结果只在 data/_qc，不提交）。
 
 ## 5. 文档索引（Cursor/其他 agent 按需读）
 
@@ -464,3 +472,4 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - 2026-11-20（Cursor）：复核一键流水线规格。规格里的同图配对是带十字副本；无十字孪生帧只在 P004/P005 有（各 4 对），差分可直接读出十字。真实两点图 3 张。固定比例的两点框在 14 个模拟情形里最多 2 个过 0.8，知道垂直方向长度时 11 个。规格里 3 处真实标识符已替换。只读实验，未改业务代码。
 - 2026-11-23（pipeline-dev）：实现规则文档 §5 第 1–4 步（§4.13）：`twin_matching.py` + `folder_pipeline.py` + CLI `folder-pipeline` + `preannotate` require_reference 兼容参数 + 21 项合成测试（全量 241+3+164 subtests 全绿）。真实数据只读冒烟 P005 与 11-20 人工实测完全一致；README/AGENTS 已同步；未写患者目录，报告只在 data/_qc（gitignored）。
 - 2026-11-25（Cursor，只改文档）：对齐互相矛盾的旧口径。无孪生不再写“整组放弃”；两标记写明规格是定位器出框、代码仍是人拉框；对角线框和固定比例扩框标作废；路线 B、产品形态旧规格、立项文档、README、Skill 都改成指向规则文档。未改业务代码。
+- 2026-11-26（pipeline-dev）：P4/P5/P6 落地（§4.17）——两标记 `segment_two_marks` 定位器机器出框（严禁对角线组框）、非超声闸门 `non_ultrasound_screen` 接入 run_folder A 步前（报告 excluded_non_ultrasound）、轮廓等弧长抽稀固化到 preannotate 出口（约 20 点，基线同步）。新增 15 项合成测试，全量 322 passed + 3 skipped + 164 subtests 全绿。未 commit，待 lead 统一检查。

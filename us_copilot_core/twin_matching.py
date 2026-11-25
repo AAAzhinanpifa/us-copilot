@@ -25,6 +25,15 @@ from . import qc
 from .caliper import _arm_contrast
 from .reference import suggest_roi
 
+# --- 非超声图闸门（2026-11-24 规则 §3A；阈值是粗启发式，未经真实图校准）---
+NON_US_BRIGHT_PIX = 220           # 亮像素阈值（文字报告白底）
+NON_US_BRIGHT_FRAC = 0.25         # 亮像素占比 > 此值 → exclude_non_ultrasound（文字报告）
+NON_US_DARK_PIX = 40              # 暗像素阈值（黑边/空图）
+NON_US_DARK_FRAC = 0.70           # 暗像素占比 > 此值 → exclude_non_ultrasound（黑边/空图）
+NON_US_BRIGHT_REVIEW = 0.15       # 亮像素异常但未达排除阈值 → needs_review（拿不准不静默丢）
+NON_US_DARK_REVIEW = 0.55         # 暗像素偏多 + 纹理近零（近似空白图）→ needs_review
+NON_US_FLAT_STD = 4.0             # "纹理近零"的灰度标准差上限（真实超声纹理远高于此）
+
 # --- 阈值（候选启发式，未经真值验证；只作候选信号，不自动判死）---
 CHROMA = qc.COLOR_CHROMA          # 复用 qc 的彩色判据：三通道最大差 > 40 算"有颜色"
 WARM_MARGIN = 15                  # R-B > 此值算暖色；B-R > 此值算青色（caliper/界面）
@@ -93,6 +102,35 @@ def _cool_ui_mask(color_mask: np.ndarray, b: np.ndarray, r: np.ndarray) -> np.nd
         compact[k] = (area >= COOL_BLOB_MIN_AREA and min(bw, bh) > GUARD_THIN_MIN_SIDE
                       and area / max(bw * bh, 1) >= COOL_BLOB_MIN_FILL)
     return cool & ~compact[labels]
+
+
+def non_ultrasound_screen(img_bgr: np.ndarray) -> dict:
+    """非超声图闸门（规则文档 §3A，2026-11-24）：先判"是不是超声图"，再判彩色。
+
+    - 亮像素(>220)占比 > 25% → exclude_non_ultrasound（DICOM SR 文字报告截图）；
+    - 暗像素(<40)占比 > 70% → exclude_non_ultrasound（大黑边/空图/纯界面截图）；
+    - 拿不准（亮像素异常偏高、或暗像素偏多且纹理近零）→ needs_review，
+      不静默丢弃、只写报告不删原图，也不进定位/配对/MedSAM2。
+    阈值是粗启发式，未经真实图校准；真实超声图背景虽暗但纹理丰富，不应被误排。
+    """
+    gray = img_bgr if img_bgr.ndim == 2 else cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    if gray.size == 0:
+        raise ValueError("图像为空")
+    bright = float((gray > NON_US_BRIGHT_PIX).mean())
+    dark = float((gray < NON_US_DARK_PIX).mean())
+    std = float(gray.std())
+    if bright > NON_US_BRIGHT_FRAC:
+        status, reason = "exclude_non_ultrasound", "bright_text_report"
+    elif dark > NON_US_DARK_FRAC:
+        status, reason = "exclude_non_ultrasound", "dark_border_or_blank"
+    elif bright > NON_US_BRIGHT_REVIEW:
+        status, reason = "needs_review", "bright_suspect"
+    elif dark > NON_US_DARK_REVIEW and std < NON_US_FLAT_STD:
+        status, reason = "needs_review", "dark_flat_suspect"
+    else:
+        status, reason = "pass", None
+    return {"bright_frac": round(bright, 4), "dark_frac": round(dark, 4),
+            "std": round(std, 2), "status": status, "reason": reason}
 
 
 def color_screen(img_bgr: np.ndarray) -> dict:

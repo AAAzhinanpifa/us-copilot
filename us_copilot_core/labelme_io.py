@@ -12,6 +12,37 @@ AI_BASELINE_DIR = "_ai_original"
 # 师兄 2026-10-27 定案的 label 分类：低回声肿物/主肿物→mass，囊性结节→cystic，混合肿物→mixed。
 # 与组内既有标注词表是否一致尚未确认（AGENTS.md §3），冲突时改这里一处即可。
 LABELS = ("mass", "cystic", "mixed")
+# 机器轮廓出口抽稀（P6）：MedSAM2 原始轮廓 60–80 点没法手改，等弧长重采样到约 20 点。
+# 主 JSON 与 _ai_original 由 save_annotation 用同一份顶点写盘，天然同步，
+# recycle 不会把抽稀记成人工修正。
+SIMPLIFY_MAX_POINTS = 20
+
+
+def simplify_polygon(points, max_points: int = SIMPLIFY_MAX_POINTS) -> list[list[float]]:
+    """闭合多边形等弧长重采样到至多 max_points 个顶点（默认约 20）。
+
+    只用于机器轮廓出口（preannotate/segment_unprompted 等经 preannotate 的路径）。
+    采样点落在原轮廓边上（不是视觉拟合），顶点数 ≤ max_points 时不改动。
+    """
+    pts = np.asarray(points, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 2:
+        raise ValueError("points 必须是 N×2 顶点")
+    if len(pts) <= max_points:
+        return [[float(x), float(y)] for x, y in pts]
+    closed = np.vstack([pts, pts[:1]])
+    seg = np.hypot(np.diff(closed[:, 0]), np.diff(closed[:, 1]))
+    total = float(seg.sum())
+    if total <= 0:
+        return [[float(x), float(y)] for x, y in pts[:max_points]]
+    targets = np.linspace(0.0, total, max_points, endpoint=False)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    out = []
+    for t in targets:
+        i = min(int(np.searchsorted(cum, t, side="right") - 1), len(pts) - 1)
+        frac = (t - cum[i]) / seg[i] if seg[i] > 0 else 0.0
+        p = closed[i] + frac * (closed[i + 1] - closed[i])
+        out.append([float(p[0]), float(p[1])])
+    return out
 
 
 def check_labels(labels, allowed=LABELS) -> list[str]:

@@ -103,6 +103,12 @@ def preannotate(patient_dir: str | Path, lesions: list[dict],
         poly, n_dropped = labelme_io.mask_to_polygon(m)
         item = {"label": les["label"], "box": list(box) if box else None, "mask_path": mp,
                 "has_polygon": poly is not None, "n_fragments_dropped": n_dropped}
+        if poly is not None:
+            # P6 抽稀固化到分割出口：等弧长重采样到约 20 点，主 JSON 与
+            # _ai_original 由 save_annotation 同步写同一份顶点，账本不多记假修正。
+            item["n_points_raw"] = len(poly)
+            poly = labelme_io.simplify_polygon(poly)
+            item["n_points"] = len(poly)
         report_items.append(item)
         if poly is None:
             empty.append(i)
