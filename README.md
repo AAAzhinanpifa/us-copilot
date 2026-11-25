@@ -56,27 +56,26 @@ $PY scripts/ref_review.py P001 --port 8765     # 人工复核异常/不确定（
 
 ## 文件夹级一键标注流水线
 
-规则唯一来源：`docs/一键标注流水线_入口与分流规则_20261123.md`（实现其 §5 第 1–5 步；第 6 步人工修正计时/回收仍走 labelme + `recycle`）。
+规则唯一来源：`docs/一键标注流水线_入口与分流规则_20261123.md`（含 2026-11-24 更新）。配对、差分、查看页、无提示定位已接入。规则文档 §5 第 4 步（非超声闸门）和第 5 步（两标记改机器出框）还没做。人工修正计时仍走 labelme + `recycle`。
 
 ```bash
 $PY -m us_copilot_core.cli folder-pipeline data/patients/P005 data/patients/P004   # 只产报告与候选
 $PY -m us_copilot_core.cli folder-pipeline data/patients/P005 --segment --label mass
 # --segment 必须同时给 --label（mass/cystic/mixed），否则报错；报告默认落 data/_qc/folder_pipeline/
 # 输入文件夹不在 data/patients/ 下时，--segment 还需 --allow-external-write（分割会往输入目录写 JSON）
-$PY scripts/pipeline_review.py --port 8767    # 本机查看页：看配对/差分/标记，两标记人拉框并确认
-$PY -m us_copilot_core.cli folder-segment data/_qc/folder_pipeline/P005/report.json --label mass   # 对就绪项分割
+$PY scripts/pipeline_review.py --port 8767    # 本机查看页：看配对/差分/标记；两标记目前仍是人拉框
+$PY -m us_copilot_core.cli folder-segment data/_qc/folder_pipeline/P005/report.json --label mass   # 对四标记草稿和已拉框的两标记分割
 ```
 
-两标记流程：流水线只记端点 → 查看页在**无十字孪生帧**上拖出病灶外缘框并显式确认（写回报告 `human_box`，
-状态 `human_box_ready`，来源固定为人拉框，**不会由端点推框**）→ `folder-segment` 对四标记草稿 + 已拉框的两标记分割。
+两标记：**规格**是两端点作位置提示，定位模型出 `machine_box`，再交 MedSAM2，禁止两点对角线组框，也禁止按固定比例把测量线扩成框。**当前命令还是旧实现**：流水线只记端点，查看页里人拉框并确认后写入 `human_box`，`folder-segment` 才分割。切到规格的任务见 AGENTS §4.14.1 P4。
 已有 JSON 一律不覆盖（记 `already_annotated`）。
 
 流程（每文件夹独立）：暖色/彩色筛查（中央区口径，青色十字不算暖色）→ `suggest_roi` → 孪生配对
 （同尺寸+时间戳 ≤60s 召回，稀疏差分判定；`frac_gt12==0` 是副本不算孪生；一对多 → ambiguous）→
 差分标记计数（十字/文字分类，双保险色度复核）→ 四标记出候选框（`crosses_to_boxes`），
-两标记只记两端点 **pending、禁止自动组框** → `--segment` 时仅对四标记对在 clean_twin 上 `preannotate`。
+两标记只记两端点，`--segment` 时只对四标记对在 clean_twin 上 `preannotate`。`no_twin` 不再表示整组不做：名单里的图用下一节的定位器出草稿。
 
-文件夹状态：`completed` / `two_marks_pending` / `no_twin` / `needs_review`；排除只写报告不删原图。
+文件夹状态：`completed` / `two_marks_pending` / `no_twin` / `needs_review`。`no_twin` 只表示没有孪生配对。排除只写报告不删原图。
 所有阈值均为候选启发式（未经真值验证）；机器通过 ≠ 人工确认。
 配对前会把像素逐位相同的副本折叠成一份（`duplicates_folded`）；测量帧用两侧十字臂对比度复核（时间戳与证据相反 → 转人工）；
 四点须能成矩形/平行四边形或拆成两条相交测量径，否则不出框；`rejected_pairs` 记录差一点的候选对（只报告不自动配）。
@@ -256,8 +255,8 @@ US_BACKEND=medsam2 $PY -m us_copilot_core.cli preannotate P001 \
   低回声肿物（含分叶轮廓），人只需微调。首跑 4.1s（含加载），纯推理 0.1s/帧。
 - **跨帧视频传播：❌ 不可行**。62 张是间隔数秒的导出关键帧（非连续视频），
   传播会把掩膜跟飞到肌肉层等相似结构；部分帧无病灶、部分帧是彩色多普勒。
-  → 架构定案：每张可标注图各自给框做单帧分割；无框无提示的帧留给人工或
-  未来加"筛选 + 自动定位"能力。
+  → 架构定案：每张图各自单帧分割，不做跨帧传播。无提示帧用已训练定位器出框后再分割
+  （见上文“无医生提示图”），终审前不算完成标注。
 - MCP 工具已由 `propagate` 改名 `preannotate`（单帧语义），入参 `lesions=[{label, box}, ...]`；
   它与 CLI 共用 `us_copilot_core/annotate.py`，直接产出 labelme JSON + AI 基线。
 
