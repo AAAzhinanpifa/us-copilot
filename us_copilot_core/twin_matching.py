@@ -25,7 +25,10 @@ from . import qc
 from .caliper import _arm_contrast
 from .reference import suggest_roi
 
-# --- 非超声图闸门（2026-11-24 规则 §3A；阈值是粗启发式，未经真实图校准）---
+# --- 非超声图"可选提示"（2026-11-25 撤销自动排除；阈值粗、未经真实图校准）---
+# 只写报告的 non_ultrasound_hint 供人终审参考，**不进 excluded、不拦流程**。
+# 撤销原因：自动闸门误杀有效图（P204 20211027140307444 全图暗 0.7201 压线过 0.70，
+# 中央区暗 0.373、std 35.1，有病灶；77 张排除中 21 张疑似误杀）。
 NON_US_BRIGHT_PIX = 220           # 亮像素阈值（文字报告白底）
 NON_US_BRIGHT_FRAC = 0.25         # 亮像素占比 > 此值 → exclude_non_ultrasound（文字报告）
 NON_US_DARK_PIX = 40              # 暗像素阈值（黑边/空图）
@@ -105,13 +108,12 @@ def _cool_ui_mask(color_mask: np.ndarray, b: np.ndarray, r: np.ndarray) -> np.nd
 
 
 def non_ultrasound_screen(img_bgr: np.ndarray) -> dict:
-    """非超声图闸门（规则文档 §3A，2026-11-24）：先判"是不是超声图"，再判彩色。
+    """非超声图**可选提示**（规则文档 §3A，2026-11-25 撤销自动排除后）。
 
-    - 亮像素(>220)占比 > 25% → exclude_non_ultrasound（DICOM SR 文字报告截图）；
-    - 暗像素(<40)占比 > 70% → exclude_non_ultrasound（大黑边/空图/纯界面截图）；
-    - 拿不准（亮像素异常偏高、或暗像素偏多且纹理近零）→ needs_review，
-      不静默丢弃、只写报告不删原图，也不进定位/配对/MedSAM2。
-    阈值是粗启发式，未经真实图校准；真实超声图背景虽暗但纹理丰富，不应被误排。
+    只给报告写 non_ultrasound_hint，供人终审参考；**不进 excluded、不拦流程**：
+    文字报告/黑边图照常走 ROI、配对、定位与分割，由人终审一键删除草稿。
+    status 仍给 exclude_non_ultrasound / needs_review / pass 三档供提示使用，
+    但调用方不得据此排除图像。阈值是粗启发式，误杀证据见文件顶部注释。
     """
     gray = img_bgr if img_bgr.ndim == 2 else cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     if gray.size == 0:

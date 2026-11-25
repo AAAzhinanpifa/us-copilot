@@ -429,5 +429,123 @@ class TestMultipleCandidatesSameImage(_Case):
         self.assertEqual(path.read_bytes(), before)
 
 
+class TestDeleteDraft(_Case):
+    def setUp(self):
+        super().setUp()
+        self.d, _, self.rp = self.make_report("P967")
+        self.write_candidates("P967")
+        pipeline_review.add_detector_candidates(self.rp)
+        pipeline_review.segment_unprompted(self.rp, "mass", allow_external_write=True)
+        self.stem = Path(IMG_NAME).stem
+        self.js = self.d / f"{self.stem}.json"
+        self.base = self.d / "_ai_original" / f"{self.stem}.json"
+        self.pred = self.d / "_predictions" / f"{self.stem}_lesion0.png"
+
+    def test_deletes_to_quarantine_not_physical_and_keeps_image(self):
+        self.assertTrue(self.js.exists())
+        self.assertTrue(self.base.exists())
+        self.assertTrue(self.pred.exists())                        # stub 掩膜
+        r = pipeline_review.delete_draft(self.rp, "c1", reviewer="星宇", reason="看着不像超声")
+        self.assertEqual(r["state"], "human_deleted")
+        self.assertFalse(r["already_deleted"])
+        self.assertEqual(len(r["moved"]), 3)                       # JSON + AI 基线 + 掩膜
+        qdirs = list(self.d.glob("_deleted_drafts_*"))
+        self.assertEqual(len(qdirs), 1)
+        self.assertEqual(len(list(qdirs[0].glob("*"))), 3)
+        for path in (self.js, self.base, self.pred):
+            self.assertFalse(path.exists())                        # 已移走（不是物理删）
+            self.assertTrue((qdirs[0] / path.name).is_file())
+        self.assertTrue((self.d / IMG_NAME).exists())              # 原图不动
+        cand = self.cand(self.rp)
+        self.assertEqual(cand["state"], "human_deleted")
+        self.assertTrue(cand["deleted_at"])
+        self.assertEqual(cand["reviewer"], "星宇")
+        h = cand["history"][-1]
+        self.assertEqual((h["action"], h["reason"]), ("delete_draft", "看着不像超声"))
+        self.assertEqual(len(h["moved"]), 3)
+        # 已处理但绝不是 accepted
+        self.assertEqual(r["unprompted_summary"]["by_state"].get("human_deleted"), 1)
+        self.assertEqual(r["unprompted_summary"]["by_state"].get("human_accepted", 0), 0)
+        self.assertEqual(r["unprompted_summary"]["queue_status"], "human_reviewed")
+        f = next(x for x in pipeline_review.list_folder_reports(self.reports) if x["dir"] == "P967")
+        self.assertEqual((f["n_unprompted_reviewed"], f["n_unprompted_accepted"]), (1, 0))
+
+    def test_idempotent_and_id_whitelist(self):
+        pipeline_review.delete_draft(self.rp, "c1")
+        r = pipeline_review.delete_draft(self.rp, "c1")             # 幂等：不再移动
+        self.assertTrue(r["already_deleted"])
+        self.assertEqual(r["moved"], [])
+        self.assertEqual(len(list(next(self.d.glob("_deleted_drafts_*")).glob("*"))), 3)
+        with self.assertRaises(ValueError):
+            pipeline_review.delete_draft(self.rp, "nope")          # 只按 id，不接受任意路径
+
+    def test_only_machine_drafts_deletable(self):
+        pipeline_review.review_unprompted(self.rp, "c1", "accept", confirmed=True)
+        with self.assertRaises(ValueError):
+            pipeline_review.delete_draft(self.rp, "c1")            # 人工已接受的不删
+        self.assertTrue(self.js.exists())
+        # 终态否定后也不可删（保留人工决定）
+        self.write_candidates("P967")
+        pipeline_review.review_unprompted(self.rp, "c1", "retry", confirmed=True)
+        pipeline_review.review_unprompted(self.rp, "c1", "no_lesion", confirmed=True)
+        with self.assertRaises(ValueError):
+            pipeline_review.delete_draft(self.rp, "c1")
+        self.assertTrue(self.js.exists())
+
+
+class TestPageDeleteDraft(_Case):
+    def setUp(self):
+        super().setUp()
+        self.d, _, self.rp = self.make_report("P968")
+        self.write_candidates("P968")
+        pipeline_review.add_detector_candidates(self.rp)
+        pipeline_review.segment_unprompted(self.rp, "mass", allow_external_write=True)
+        self.server, url = page.make_server(self.reports, 0)
+        self.base, _, q = url.partition("/?")
+        self.token = q.split("=", 1)[1]
+        self.port = self.server.server_port
+        self.t = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.t.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def call(self, path, body=None, token=None):
+        sep = "&" if "?" in path else "?"
+        url = f"{self.base}{path}{sep}token={token if token is not None else self.token}"
+        headers = {"Host": f"127.0.0.1:{self.port}"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers.update({"Content-Type": "application/json",
+                            "X-Review-Token": token if token is not None else self.token})
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_http_delete_endpoint_guard_and_effect(self):
+        body = {"dir": "P968", "id": "c1", "reviewer": "本机审核", "reason": "非超声"}
+        self.assertEqual(self.call("/api/delete-candidate", body, token="nope")[0], 403)
+        self.assertEqual(self.call("/api/delete-candidate", {"dir": "P968", "id": "nope"})[0], 400)
+        st, data = self.call("/api/delete-candidate", body)
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(data)["state"], "human_deleted")
+        self.assertFalse((self.d / IMG_NAME.replace(".png", ".json")).exists())
+        self.assertTrue((self.d / IMG_NAME).exists())                # 原图保留
+        self.assertEqual(len(list(list(self.d.glob("_deleted_drafts_*"))[0].glob("*"))), 3)
+        # 页面列表同步反映
+        st, data = self.call("/api/candidates?dir=P968")
+        self.assertEqual(st, 200)
+        d = json.loads(data)
+        self.assertEqual(d["candidates"][0]["state"], "human_deleted")
+        self.assertEqual(d["unprompted_summary"]["by_state"].get("human_accepted", 0), 0)
+        self.assertEqual(d["unprompted_summary"]["queue_status"], "human_reviewed")
+
+
 if __name__ == "__main__":
     unittest.main()

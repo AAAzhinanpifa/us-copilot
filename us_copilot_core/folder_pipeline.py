@@ -116,6 +116,7 @@ def run_folder(folder, out_dir=None, *, segment=False, label=None,
     report = {"folder_id": folder_alias(d), "source_dir": str(d),
               "status": None, "n_input": len(images),
               "excluded_color": [], "excluded_non_ultrasound": [], "color_review": [],
+              "non_ultrasound_hint": [],
               "roi": [], "pairs": [],
               "two_marks_pending": [], "four_marks_drafts": [], "no_twin": [],
               "needs_review": [], "duplicates_folded": [], "rejected_pairs": []}
@@ -128,23 +129,20 @@ def run_folder(folder, out_dir=None, *, segment=False, label=None,
             continue
         imgs[p] = img
 
-    # A0 非超声图闸门（规则 §3A）：先判"是不是超声图"，再判彩色。
-    # DICOM SR 文字报告/大黑边/空图不得进定位、配对或 MedSAM2；只写报告不删原图。
-    ultrasound = []
+    # A0 非超声**可选提示**（2026-11-25 撤销自动排除）：
+    # 自动闸门误杀有效超声图（P204 20211027140307444 全图暗 0.7201 压线过阈值，
+    # 但中央区暗 0.373、std 35.1，有病灶+十字+测量线；77 张排除里 21 张疑似误杀）。
+    # 现在只写 non_ultrasound_hint 供终审参考，**不拦流程、不进 excluded**：
+    # 文字报告/黑边图照常走 ROI → 配对 → 定位 → MedSAM2，由人终审一键删除草稿。
     for p in sorted(imgs):
-        gate = twin_matching.non_ultrasound_screen(imgs[p])
-        if gate["status"] == "exclude_non_ultrasound":
-            report["excluded_non_ultrasound"].append(
-                {"image": p.name, "reason": gate["reason"], "screen": gate})
-        elif gate["status"] == "needs_review":
-            report["needs_review"].append(
-                {"image": p.name, "reasons": [f"non_ultrasound_suspect:{gate['reason']}"]})
-        else:
-            ultrasound.append(p)
+        hint = twin_matching.non_ultrasound_screen(imgs[p])
+        if hint["status"] != "pass":
+            report["non_ultrasound_hint"].append({"image": p.name, "screen": hint})
+    # excluded_non_ultrasound 字段保留但恒为空（兼容旧读取方）；只彩色排除是真排除。
 
-    # A 暖色/彩色筛查：排除发生在配对之前；只写报告不删原图
+    # A 暖色/彩色筛查（唯一保留的自动排除）：排除发生在配对之前；只写报告不删原图
     remaining = []
-    for p in ultrasound:
+    for p in sorted(imgs):
         screen = twin_matching.color_screen(imgs[p])
         if screen["status"] == "exclude_color":
             report["excluded_color"].append(

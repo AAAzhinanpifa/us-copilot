@@ -44,62 +44,69 @@ class _Case(unittest.TestCase):
 
 
 def text_report_image(w=640, h=480):
-    """白底黑字的 DICOM SR 文字报告截图。"""
-    img = np.full((h, w, 3), 242, np.uint8)
+    """白底黑字的 DICOM SR 文字报告截图（带噪声，ROI 建议仍能给出区域）。"""
+    rng = np.random.default_rng(11)
+    img = np.clip(242 + rng.normal(0, 14, (h, w)), 0, 255).astype(np.uint8)
+    img = np.repeat(img[..., None], 3, axis=2)
     for i, line in enumerate(("ULTRASOUND REPORT", "Name: Test", "Findings: ...", "Impression: ...")):
         cv2.putText(img, line, (40, 80 + 70 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 2)
     return img
 
 
 def big_black_border_image(w=640, h=480):
-    """整图近黑、中央一小块纹理：大黑边/空图。"""
-    img = np.full((h, w, 3), 14, np.uint8)
+    """整图近黑+少量纹理（仍能让 ROI 建议成功），模拟大黑边/空图。"""
+    rng = np.random.default_rng(12)
+    gray = np.clip(18 + rng.normal(0, 14, (h, w)), 0, 255).astype(np.uint8)
+    img = np.repeat(gray[..., None], 3, axis=2)
     img[200:300, 250:350] = make_base()[200:300, 250:350]
     return img
 
 
-class TestNonUltrasoundGate(_Case):
-    def test_text_report_excluded(self):
+class TestNonUltrasoundHint(_Case):
+    def test_text_report_hint_only(self):
         s = twin_matching.non_ultrasound_screen(
             text_report_image())
         self.assertEqual(s["status"], "exclude_non_ultrasound")
         self.assertEqual(s["reason"], "bright_text_report")
         self.assertGreater(s["bright_frac"], 0.25)
 
-    def test_big_black_border_excluded(self):
+    def test_big_black_border_hint_only(self):
         s = twin_matching.non_ultrasound_screen(
             big_black_border_image())
         self.assertEqual(s["status"], "exclude_non_ultrasound")
         self.assertEqual(s["reason"], "dark_border_or_blank")
         self.assertGreater(s["dark_frac"], 0.70)
 
-    def test_normal_ultrasound_not_excluded(self):
+    def test_normal_ultrasound_not_flagged(self):
         s = twin_matching.non_ultrasound_screen(make_base())
         self.assertEqual(s["status"], "pass")
         self.assertLess(s["bright_frac"], 0.15)
         self.assertLess(s["dark_frac"], 0.55)
 
-    def test_bright_suspect_goes_needs_review(self):
+    def test_bright_suspect_hint(self):
         img = make_base()
         cv2.rectangle(img, (150, 120), (410, 320), (240, 240, 240), -1)   # 亮块 ~16.9%
         s = twin_matching.non_ultrasound_screen(img)
         self.assertEqual(s["status"], "needs_review")
         self.assertEqual(s["reason"], "bright_suspect")
 
-    def test_run_folder_excludes_non_ultrasound_before_color_and_pairs(self):
+    def test_run_folder_keeps_image_and_writes_hint(self):
+        # 撤销自动排除：文字报告/黑边图照常走 ROI / 配对 / 定位，只写 hint；
+        # P204 20211027140307444 全图暗 0.7201 被旧闸门误杀，实际有病灶。
         folder = write_twin_folder(self.root / "P970", CROSS2)
         cv2.imwrite(str(folder / "report_screenshot.png"), text_report_image())
         cv2.imwrite(str(folder / "black_frame.png"), big_black_border_image())
         r = folder_pipeline.run_folder(folder, self.root / "out")
-        excluded = {e["image"]: e["reason"] for e in r["excluded_non_ultrasound"]}
-        self.assertEqual(excluded, {"report_screenshot.png": "bright_text_report",
-                                    "black_frame.png": "dark_border_or_blank"})
-        self.assertTrue((folder / "report_screenshot.png").exists())   # 只写报告不删原图
-        self.assertTrue((folder / "black_frame.png").exists())
-        # 正常孪生对不受影响，仍产两标记候选
+        self.assertEqual(r["excluded_non_ultrasound"], [])          # 字段兼容但恒空
+        hints = {h["image"]: h["screen"]["reason"] for h in r["non_ultrasound_hint"]}
+        self.assertEqual(hints, {"report_screenshot.png": "bright_text_report",
+                                 "black_frame.png": "dark_border_or_blank"})
+        self.assertTrue((folder / "report_screenshot.png").exists())   # 不删原图
+        roi_images = {e["image"] for e in r["roi"]}
+        self.assertIn("report_screenshot.png", roi_images)            # 照常进 ROI
+        self.assertIn("black_frame.png", roi_images)
         self.assertEqual(len(r["two_marks_pending"]), 1)
-        self.assertNotIn("report_screenshot.png", [e["image"] for e in r["roi"]])
-        self.assertNotIn("black_frame.png", [e["image"] for e in r["roi"]])
+        self.assertEqual(r["status"], "two_marks_pending")
 
 
 class TestSegmentTwoMarks(_Case):

@@ -40,6 +40,7 @@ main{display:grid;grid-template-columns:270px 1fr 340px;gap:12px;padding:12px}
 section{background:#fff;border:1px solid #d5dee6;border-radius:10px;padding:12px;min-width:0}
 button,select{font:inherit;padding:6px 10px;border:1px solid #b7c6d2;border-radius:6px;background:#fff;cursor:pointer}
 button.primary{background:#175faa;color:#fff;border-color:#175faa}
+button.danger{background:#b3261e;color:#fff;border-color:#b3261e}
 button:disabled{opacity:.45;cursor:not-allowed}
 .item{display:block;width:100%;text-align:left;margin:3px 0;font-size:12px}
 .item.on{border-color:#175faa;background:#eaf4ff}
@@ -74,6 +75,7 @@ canvas{max-width:100%;border:1px solid #d5dee6;cursor:crosshair;touch-action:non
 <span style="color:#2e9e5b">绿色</span>=分割轮廓（读 JSON）；
 <span style="color:#1976d2">蓝色虚线</span>=人工修改框（human_edit_requested，不自动覆盖已有人工改动）。
 主流程：点"生成/更新无提示草稿"→ 逐张终审：接受草稿 / 修改框（可选）/ 无病灶 / 不可标 / 退回重试。
+机器只自动排除彩色图；文字报告/黑边图不自动排除，看着不对直接"删除草稿"（移入隔离目录可恢复，原图不删）。
 真实影像只在本机，不上传。未终审草稿不算人工完成。</p>
 <div id="cand_empty" class="msg">尚未生成机器候选（<span id="cand_path">candidates/&lt;dir&gt;.json</span>）。</div>
 <p><button id="cand_seg" class="primary">生成/更新无提示草稿</button>
@@ -91,6 +93,7 @@ canvas{max-width:100%;border:1px solid #d5dee6;cursor:crosshair;touch-action:non
       <button id="cand_no_lesion">无病灶</button>
       <button id="cand_skip">不可标</button>
       <button id="cand_retry">退回重试</button>
+      <button id="cand_delete" class="danger">删除草稿（可恢复）</button>
     </div>
   </div>
 </div>
@@ -173,7 +176,8 @@ async function reloadFolders(keep){
 // --- 无提示候选面板（机器直分 + 最终统一审查；候选 id 白名单取原始无十字图）---
 const CSTATE={machine_candidate:"机器候选（未分割）",needs_final_review:"机器草稿·待终审",
   human_accepted:"已接受（人工终审）",human_edit_requested:"已请求修改框（待人工改）",
-  no_lesion:"无病灶（人工否定）",skip_unannotatable:"不可标（人工否定）",human_box_ready:"人确认框（兼容旧动作）"};
+  no_lesion:"无病灶（人工否定）",skip_unannotatable:"不可标（人工否定）",
+  human_deleted:"已删除草稿（隔离可恢复）",human_box_ready:"人确认框（兼容旧动作）"};
 async function loadCandidates(){
   if(!cur)return;
   try{
@@ -216,11 +220,12 @@ function selectCandidate(id){
   document.querySelectorAll(".candbtn").forEach(b=>b.classList.toggle("on",b.dataset.id===id));
   if(!cand){$("cc").style.display="none";$("cand_bar").style.display="none";return;}
   $("cc").style.display="block";$("cand_bar").style.display="block";
-  const locked=cand.state==="no_lesion"||cand.state==="skip_unannotatable";
+  const locked=cand.state==="no_lesion"||cand.state==="skip_unannotatable"||cand.state==="human_deleted";
   $("cand_accept").disabled=locked||cand.state==="human_accepted";
   $("cand_edit").disabled=true;
   $("cand_no_lesion").disabled=locked;$("cand_skip").disabled=locked;
-  $("cand_retry").disabled=cand.state==="machine_candidate";
+  $("cand_retry").disabled=cand.state==="machine_candidate"||locked;
+  $("cand_delete").disabled=locked;
   $("cand_info").textContent=cand.id+"  "+(CSTATE[cand.state]||cand.state)
     +"  机器框="+JSON.stringify(cand.machine_box?cand.machine_box.box:cand.box)
     +"\nscore="+cand.score+(cand.candidate_mask_path?"  候选掩膜="+cand.candidate_mask_path:"")
@@ -251,6 +256,18 @@ $("cand_edit").onclick=()=>reviewCand("edit_box",cbox);
 $("cand_no_lesion").onclick=()=>reviewCand("no_lesion",null);
 $("cand_skip").onclick=()=>reviewCand("skip_unannotatable",null);
 $("cand_retry").onclick=()=>reviewCand("retry",null);
+$("cand_delete").onclick=async()=>{
+  if(!cand)return;
+  const id=cand.id;
+  const reason=window.prompt("删除这份机器草稿（JSON/AI 基线/掩膜移入 _deleted_drafts_<日期>/，可恢复；原图不删）。原因（可留空）：","");
+  if(reason===null)return;                    // 取消
+  if(!window.confirm("确定删除草稿 "+id+"？原图不会删，草稿移入本机隔离目录可恢复。"))return;
+  try{
+    const r=await api("/api/delete-candidate",{dir:cur.dir,id,reviewer:"本机审核",reason});
+    await reloadFolders(cur.dir);await loadCandidates();
+    $("msg").textContent="草稿已移入隔离目录："+JSON.stringify(r.moved||[]);
+  }catch(e){$("msg").textContent=e.message;}
+};
 $("cand_seg").onclick=async()=>{
   const l=$("label").value;if(!l){$("msg").textContent="先选 label。";return;}
   try{const r=await api("/api/segment-unprompted",{dir:cur.dir,label:l,
@@ -391,6 +408,11 @@ def make_server(report_root: Path, port: int = 8767):
                         rp, payload.get("id", ""), payload.get("action", ""),
                         box=payload.get("box"),
                         confirmed=payload.get("confirmed") is True))
+                elif u.path == "/api/delete-candidate":
+                    self.json(200, pipeline_review.delete_draft(
+                        rp, payload.get("id", ""),
+                        reviewer=payload.get("reviewer") or "",
+                        reason=payload.get("reason") or ""))
                 elif u.path == "/api/segment-unprompted":
                     # 主入口：机器框直接分割草稿（无需逐张确认），人最后统一审查
                     self.json(200, pipeline_review.segment_unprompted(

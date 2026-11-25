@@ -16,6 +16,7 @@
   no_twin 仍表示无孪生自动标注，但不阻止人工查看候选队列。
 """
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -28,8 +29,12 @@ HUMAN_BOX_SOURCE = "human_box"
 MIN_BOX_SIDE = 8                      # 框的最短边（像素）；更小几乎一定是误拖
 MIN_MACHINE_BOX_SIDE = 20             # 机器候选框最短边下限（两点对角线框曾退化成 0–18px 细线）
 MACHINE_CANDIDATE_SOURCE = "machine_box"    # 无提示候选来源：机器定位器
-# 终审完成 = 人显式接受/否定；needs_final_review / human_edit_requested 都只是机器草稿或待改
-UNPROMPTED_FINAL_STATES = ("human_accepted", "no_lesion", "skip_unannotatable")
+# 终审完成 = 人显式接受/否定/删除；needs_final_review / human_edit_requested 都只是机器草稿或待改
+UNPROMPTED_FINAL_STATES = ("human_accepted", "no_lesion", "skip_unannotatable", "human_deleted")
+# 只有机器草稿能被终审一键删除（人工已接受/否定或已删的不再动）
+DELETABLE_DRAFT_STATES = ("machine_candidate", "needs_final_review", "human_edit_requested",
+                          "human_box_ready")
+PREDICTIONS_DIR = "_predictions"          # 与 infer._PRED_DIR 一致（core 内部常量，不引适配器）
 UNPROMPTED_OPEN_STATES = ("machine_candidate", "needs_final_review", "human_edit_requested",
                           "human_box_ready")
 
@@ -355,6 +360,71 @@ def review_unprompted(report_path, candidate_id, action, box=None, *, confirmed=
     _write(rp, report)
     return {"id": candidate_id, "state": c["state"], "human_box": c.get("human_box"),
             "machine_box": c.get("machine_box"), "unprompted_summary": summary}
+
+
+def delete_draft(report_path, candidate_id, *, reviewer: str = "", reason: str = "") -> dict:
+    """终审一键删除**机器草稿**（按 candidate_id 匹配，不接受任意 image 路径）。
+
+    2026-11-25 用户定稿：不再让机器预判非超声图，人看着不对直接删除草稿。
+    删除 = 把候选的 JSON / _ai_original 基线 / _predictions 掩膜 PNG **移入**
+    `<patient_dir>/_deleted_drafts_<YYYYMMDD>/` 隔离目录：可恢复、不物理删、
+    **不删原图**，也不动人工已接受/已否定的标注。候选条目保留并记
+    state=human_deleted、deleted_at、reviewer、reason 进 history。
+
+    - 只处理机器草稿状态（machine_candidate/needs_final_review/human_edit_requested/
+      human_box_ready）；human_accepted/no_lesion/skip_unannotatable/human_deleted 拒绝；
+    - 幂等：已删除的候选不再移动任何文件；
+    - human_deleted 算队列已处理，但**不算 human_accepted**（单独计数）。
+    """
+    rp = Path(report_path)
+    report = _read(rp)
+    c = _candidate_by_id(report, candidate_id)
+    now = datetime.now()
+    if c.get("state") == "human_deleted":
+        return {"id": candidate_id, "state": "human_deleted", "already_deleted": True,
+                "moved": [], "unprompted_summary": _unprompted_summary(report)}
+    if c.get("state") not in DELETABLE_DRAFT_STATES:
+        raise ValueError(f"state={c.get('state')} 不是机器草稿，不许一键删除"
+                         "（人工已接受/否定或已删的标注不受影响）")
+    image = Path(c["image"]).resolve()
+    patient_dir = image.parent
+    if not patient_dir.is_dir():
+        raise FileNotFoundError(f"候选图目录不存在: {patient_dir}")
+    quarantine = patient_dir / f"_deleted_drafts_{now.strftime('%Y%m%d')}"
+    moved = []
+
+    def move_one(path: Path):
+        if not path.is_file():
+            return
+        if not quarantine.exists():
+            quarantine.mkdir()
+        target = quarantine / path.name
+        n = 1
+        while target.exists():                 # 不覆盖隔离目录里已有的历史草稿
+            target = quarantine / f"{path.stem}.{n}{path.suffix}"
+            n += 1
+        shutil.move(str(path), str(target))
+        moved.append({"from": str(path), "to": str(target)})
+
+    jp = c.get("json_path") or str(image.with_suffix(".json"))
+    stem = Path(jp).stem
+    move_one(Path(jp))                                      # 当前草稿 JSON（可能是人工改过的草稿）
+    move_one(patient_dir / labelme_io.AI_BASELINE_DIR / f"{stem}.json")
+    pred_dir = patient_dir / PREDICTIONS_DIR
+    for p in sorted(pred_dir.glob(f"{stem}*.png")):         # _lesion0/_mask 等同 stem 掩膜
+        move_one(p)
+    c["state"] = "human_deleted"
+    c["deleted_at"] = now.isoformat(timespec="seconds")
+    c["reviewer"] = reviewer or None
+    c["history"] = (c.get("history") or []) + [
+        {"action": "delete_draft", "confirmed_at": c["deleted_at"],
+         "reviewer": c["reviewer"], "reason": reason or None,
+         "moved": moved, "original_image": str(image)}]
+    summary = _unprompted_summary(report)
+    report["n_needs_review"] = len(report.get("needs_review", []))
+    _write(rp, report)
+    return {"id": candidate_id, "state": "human_deleted", "already_deleted": False,
+            "moved": moved, "unprompted_summary": summary}
 
 
 def _refresh_status(report: dict) -> None:
