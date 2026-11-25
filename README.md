@@ -83,6 +83,22 @@ $PY -m us_copilot_core.cli folder-segment data/_qc/folder_pipeline/P005/report.j
 真实数据只读复测（2026-11-23）：P005 = 2 四标记 + 2 两标记 + 1 彩色排除，与 AGENTS.md 实测一致；
 P004 = 3 四标记 + 1 两标记（副本折叠后真两点图回到 pending）。
 
+## 无医生提示图：已有 ResUNet 粗定位 → MedSAM2 草稿 → 最后统一审查
+
+复用已有 `ResUNet34 / BUSBRA / D_e50_aug_s42` 权重（不是 MedSAM2 权重）。定位器只负责给无提示图出粗框，MedSAM2 仍负责分割。机器框**不逐张人工确认**，直接生成草稿；所有草稿保持 `needs_final_review`，人最后统一接受/重画/判无病灶。
+
+```bash
+# 1. 先生成文件夹报告（无孪生也可进入无提示分支）
+$PY -m us_copilot_core.cli folder-pipeline data/patients/P010 --out data/_qc/demo_unprompted
+# 2. 已有模型只读推理，生成机器候选；不写原图/标注
+$PY scripts/predict_unprompted.py --report-root data/_qc/demo_unprompted \
+  --checkpoint /path/to/D_e50_aug_s42/best.pth
+# 3. 打开本机终审页：机器框直接分割，最后统一审查
+$PY scripts/pipeline_review.py --root data/_qc/demo_unprompted --port 8794
+```
+
+`localizer.py` 同时支持本仓库的轻量实验权重和已有 BUSBRA ResUNet；后者输入 RGB/0–1/256×256、严格加载 `state`，推理时不联网。候选分数不是本院校准置信度；无候选不等于人工判定无病灶。公开数据指标与本院机型泛化必须分开报告。
+
 ## 回归测试
 
 ```bash

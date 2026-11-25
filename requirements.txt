@@ -16,3 +16,9 @@ tqdm
 # antlr4-python3-runtime==4.9.3（hydra 依赖；若 pip 装不上，
 # 从 https://pypi.org/project/antlr4-python3-runtime/4.9.3/ 下载 tar.gz
 # 手动解压，把 src/antlr4 拷进 site-packages，见 README「沙箱安装备忘」）
+
+# 无提示图粗定位（复用已有 BUSBRA ResUNet；推理不下载预训练权重）
+torchvision
+segmentation-models-pytorch
+# pandas：仅 scripts/train_localizer.py 的公开数据划分/训练记录使用
+pandas

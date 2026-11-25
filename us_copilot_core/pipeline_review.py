@@ -5,7 +5,15 @@
 - 只改 `data/_qc/**/report.json`（本机、gitignore），不改原图、不写患者目录（分割除外，见下）；
 - 两标记的框只能来自人（`source="human_box"`），**禁止**从两个端点推框；必须显式确认；
 - 分割沿用 folder_pipeline 的写入保护：输入目录不在 data/patients/ 下需显式 allow_external_write；
-  已有 JSON 一律不覆盖（可能含人工修正），记 skipped=already_annotated。
+  已有 JSON 一律不覆盖（可能含人工修正），记 skipped=already_annotated；
+- 无医生提示图（no_twin 队列）：机器定位器出框后**直接分割草稿**（不逐张确认机器框），
+  人只在最后统一审查。候选状态机：
+  machine_candidate →（segment_unprompted）needs_final_review →（accept）human_accepted；
+  edit_box → human_edit_requested（留旧机器框/历史，不自动覆盖已有人工改动）；
+  no_lesion / skip_unannotatable = 显式人工否定（JSON 不删、仅记状态，绝不当 accepted/可训练）；
+  retry → 回 machine_candidate 待重试。几何来源永远 machine_box / human_box 分开留痕。
+  未终审草稿（needs_final_review / human_edit_requested）**不算人工完成**；
+  no_twin 仍表示无孪生自动标注，但不阻止人工查看候选队列。
 """
 import json
 from datetime import datetime
@@ -18,6 +26,11 @@ from .annotate import preannotate
 
 HUMAN_BOX_SOURCE = "human_box"
 MIN_BOX_SIDE = 8                      # 框的最短边（像素）；更小几乎一定是误拖
+MACHINE_CANDIDATE_SOURCE = "machine_box"    # 无提示候选来源：机器定位器
+# 终审完成 = 人显式接受/否定；needs_final_review / human_edit_requested 都只是机器草稿或待改
+UNPROMPTED_FINAL_STATES = ("human_accepted", "no_lesion", "skip_unannotatable")
+UNPROMPTED_OPEN_STATES = ("machine_candidate", "needs_final_review", "human_edit_requested",
+                          "human_box_ready")
 
 
 def _read(path: Path) -> dict:
@@ -51,6 +64,16 @@ def list_folder_reports(root) -> list[dict]:
             "n_two_marks_boxed": sum(1 for t in r.get("two_marks_pending", []) if t.get("human_box")),
             "n_excluded_color": len(r.get("excluded_color", [])),
             "n_needs_review": len(r.get("needs_review", [])),
+            "n_unprompted_candidates": len(r.get("unprompted_candidates", [])),
+            # 机器草稿待终审 与 人已接受 分开统计；未终审草稿不算人工完成
+            "n_unprompted_needs_final_review": sum(
+                1 for c in r.get("unprompted_candidates", [])
+                if c.get("state") == "needs_final_review"),
+            "n_unprompted_accepted": sum(
+                1 for c in r.get("unprompted_candidates", []) if c.get("state") == "human_accepted"),
+            "n_unprompted_reviewed": sum(
+                1 for c in r.get("unprompted_candidates", [])
+                if c.get("state") in UNPROMPTED_FINAL_STATES + ("human_edit_requested",)),
         })
     return out
 
@@ -135,6 +158,204 @@ def save_human_box(report_path, measured: str, box, *, confirmed: bool,
     return record
 
 
+# ---------------------------------------------------------------------------
+# 无医生提示图：机器候选 → 直接分割草稿 → 最后统一人工终审
+# ---------------------------------------------------------------------------
+
+def _candidate_image_path(report: dict, image) -> Path:
+    """候选图必须在报告 source_dir 根目录内，且在报告列出的图里（白名单，阻止任意路径）。"""
+    d = Path(report.get("source_dir", "")).resolve()
+    if not d.is_dir():
+        raise ValueError("报告的 source_dir 不存在")
+    p = Path(str(image)).expanduser()
+    if not p.is_absolute():
+        p = d / p
+    p = p.resolve()
+    if p.parent != d:
+        raise ValueError("候选图必须在输入文件夹根目录内（不接受 ref/ 或任意路径）")
+    known = {p.name} | {Path(e.get("image", "")).name for e in report.get("roi", [])} | set(
+        report.get("no_twin", [])) | {Path(e["image_a"]).name for e in report.get("pairs", [])} | {
+        Path(e["image_b"]).name for e in report.get("pairs", [])}
+    if p.name not in known:
+        raise ValueError(f"候选图不在报告列出的图里: {p.name}")
+    return p
+
+
+def add_detector_candidates(report_path, candidates_path=None) -> dict:
+    """把机器定位器对无提示图的 box 候选注入报告的 `unprompted_candidates`。
+
+    默认从报告 root 同层 `candidates/<folder_dir>.json` 读（训练 worker 会写），
+    也可显式给 candidates_path。每项 {id,image,box,score,source:"machine_box",
+    state:"machine_candidate",candidate_mask_path?:...}。本接口**不做分割**。
+
+    - image 必须属于报告 source_dir 根目录且是报告列出的图（白名单），box 走 _check_box；
+    - 同一 image 重复运行幂等更新机器候选字段（box/score/source/detector），
+      但**不得覆盖已有人工决定/分割结果**（终审/编辑请求/已分割的 state、human_box、
+      history、segmented、json_path 原样保留）；
+    - 报告保留 detector 元数据（模型/数据集/阈值）。
+    """
+    rp = Path(report_path)
+    report = _read(rp)
+    cp = Path(candidates_path) if candidates_path is not None else rp.parent.parent / "candidates" / (
+        rp.parent.name + ".json")
+    if not cp.is_file():
+        raise FileNotFoundError(f"没有机器候选文件: {cp}（页面应提示'尚未生成机器候选'，不是报错）")
+    doc = json.loads(cp.read_text(encoding="utf-8"))
+    items = doc.get("candidates", doc) if isinstance(doc, dict) else doc
+    if not isinstance(items, list):
+        raise ValueError("候选文件结构非法：应为列表或含 candidates 列表的对象")
+    detector = doc.get("detector") if isinstance(doc, dict) else None
+    table = {c["id"]: c for c in report.get("unprompted_candidates", [])}
+    added = updated = kept = 0
+    for it in items:
+        if not isinstance(it, dict):
+            raise ValueError("候选必须是对象")
+        p = _candidate_image_path(report, it.get("image"))
+        img = cv2.imread(str(p))
+        if img is None:
+            raise ValueError(f"读不到候选图: {p.name}")
+        h, w = img.shape[:2]
+        box = _check_box(it.get("box"), w, h)
+        cid = str(it.get("id") or f"cand_{p.stem}")
+        score = float(it.get("score", 0.0))
+        if cid in table:
+            old = table[cid]
+            if old["image"] != str(p):
+                raise ValueError(f"候选 id {cid} 与旧记录的 image 不一致，请用新 id")
+            old.update({"box": box, "score": score, "source": MACHINE_CANDIDATE_SOURCE})
+            if "candidate_mask_path" in it:
+                old["candidate_mask_path"] = it["candidate_mask_path"]
+            protected = (old.get("state") in UNPROMPTED_FINAL_STATES
+                         or old.get("state") in ("human_edit_requested", "human_box_ready")
+                         or old.get("segmented"))
+            if protected:
+                kept += 1        # 人工决定/分割结果原样保留，只更新机器字段
+            else:
+                updated += 1
+                old["state"] = "machine_candidate"
+        else:
+            table[cid] = {"id": cid, "image": str(p), "box": box, "score": score,
+                          "source": MACHINE_CANDIDATE_SOURCE, "state": "machine_candidate",
+                          "history": []}
+            if it.get("candidate_mask_path"):
+                table[cid]["candidate_mask_path"] = it["candidate_mask_path"]
+            added += 1
+    report["unprompted_candidates"] = [table[k] for k in sorted(table)]
+    if detector is not None:
+        report["detector"] = detector
+    _write(rp, report)
+    return {"n_added": added, "n_updated": updated, "n_human_decisions_kept": kept,
+            "n_candidates": len(report["unprompted_candidates"]), "detector": detector}
+
+
+def _candidate_by_id(report: dict, candidate_id) -> dict:
+    c = next((c for c in report.get("unprompted_candidates", []) if c.get("id") == candidate_id),
+             None)
+    if c is None:
+        raise ValueError("没有这条无提示候选（只按候选 id 匹配，不接受任意 image 路径）")
+    return c
+
+
+def unprompted_image(report: dict, candidate_id) -> str:
+    """只按候选 id 返回图片路径（原始无十字图），越界/非法拒绝；供页面白名单取图。"""
+    if not isinstance(candidate_id, str):
+        raise ValueError("candidate_id 必须是字符串")
+    c = _candidate_by_id(report, candidate_id)
+    p = _candidate_image_path(report, c["image"])
+    if not p.is_file():
+        raise FileNotFoundError(f"候选图不存在: {p.name}")
+    return str(p)
+
+
+def _unprompted_summary(report: dict) -> dict:
+    """无提示队列统计与队列状态。队列完成只以人终审为准：
+    还有 machine_candidate（未分割）→ needs_segment；
+    还有 needs_final_review / human_edit_requested（机器草稿/待改）→ needs_final_review；
+    全部 human_accepted/no_lesion/skip_unannotatable → human_reviewed。
+    绝不把未终审草稿说成人工完成；文件夹 report.status 保持孪生流程原状态。
+    """
+    cands = report.get("unprompted_candidates", [])
+    counts = {}
+    for c in cands:
+        counts[c.get("state", "machine_candidate")] = counts.get(c.get("state", "machine_candidate"), 0) + 1
+    if not cands:
+        queue = "no_candidates"
+    elif counts.get("machine_candidate"):
+        queue = "needs_segment"
+    elif counts.get("needs_final_review") or counts.get("human_edit_requested") \
+            or counts.get("human_box_ready"):
+        queue = "needs_final_review"
+    else:
+        queue = "human_reviewed"
+    summary = {"n_candidates": len(cands), "by_state": counts, "queue_status": queue,
+               "n_segmented": sum(1 for c in cands if c.get("segmented") or c.get("skipped"))}
+    report["unprompted_summary"] = summary
+    return summary
+
+
+def review_unprompted(report_path, candidate_id, action, box=None, *, confirmed=False,
+                      reviewer: str = "") -> dict:
+    """对一条无提示候选做**最终统一人工审查**（按 candidate_id 匹配，不接受任意 image 路径）。
+
+    机器框在 segment_unprompted 里已直接分割，本接口不再阻塞分割：
+    - action="accept"：confirmed=True → state=human_accepted，记录 reviewed_at/reviewer，
+      **不动几何**（不改 box/JSON）；允许已分割候选被接受（segmented 不阻止）。
+    - action="edit_box"：新 box 走 _check_box → state=human_edit_requested；
+      旧机器框（machine_box）与旧人工框进 history，**不自动覆盖已有人工改动/JSON**
+      （不重跑分割，现有 json_path 留痕，等人改完后另行处理）。
+    - action="no_lesion" / "skip_unannotatable"：显式人工否定，state=该动作；
+      **不能标为 accepted/可训练**；JSON 不删除，仅记录状态。
+    - action="retry"：回 machine_candidate 待重试（保留 history；已有 JSON 不覆盖）。
+    - 旧 confirm_box 保留作可选人工退回工具：state=human_box_ready + human_box
+      （source="human_box"），默认不阻塞分割；已分割候选也可改判 no_lesion。
+    """
+    if confirmed is not True:
+        raise ValueError("必须显式确认（confirmed=True）才写入审核决定")
+    actions = ("accept", "edit_box", "no_lesion", "skip_unannotatable", "retry", "confirm_box")
+    if action not in actions:
+        raise ValueError(f"action 必须是 {'/'.join(actions)}")
+    rp = Path(report_path)
+    report = _read(rp)
+    c = _candidate_by_id(report, candidate_id)
+    now = datetime.now().isoformat(timespec="seconds")
+    record = {"action": action, "confirmed_at": now, "reviewer": reviewer or None}
+    if c.get("state") in ("no_lesion", "skip_unannotatable") and action not in ("retry",):
+        raise ValueError(f"该候选已判 {c['state']}，只能 retry 回待重试，不能直接改判")
+    if action == "accept":
+        c["state"] = "human_accepted"
+        c["reviewed_at"] = now
+        c["reviewer"] = reviewer or None
+        c["machine_box"] = {"box": c["box"], "score": c.get("score"),
+                            "source": MACHINE_CANDIDATE_SOURCE}
+    elif action in ("edit_box", "confirm_box"):
+        img = cv2.imread(str(c["image"]))
+        if img is None:
+            raise FileNotFoundError(f"读不到候选图: {c['image']}")
+        h, w = img.shape[:2]
+        new_box = _check_box(box if action == "edit_box" else c["box"], w, h)
+        human = {"box": new_box, "source": HUMAN_BOX_SOURCE, "confirmed": True,
+                 "confirmed_at": now, "reviewer": record["reviewer"], "image_size": [w, h]}
+        if c.get("human_box"):
+            human["history"] = (c["human_box"].get("history") or []) + [
+                {k: c["human_box"][k] for k in ("box", "confirmed_at") if k in c["human_box"]}]
+        c["machine_box"] = {"box": c["box"], "score": c.get("score"),
+                            "source": MACHINE_CANDIDATE_SOURCE}
+        c["human_box"] = human
+        c["state"] = "human_edit_requested" if action == "edit_box" else "human_box_ready"
+    elif action == "retry":
+        c["state"] = "machine_candidate"     # 回待重试；已有 JSON 在重跑时跳过不覆盖
+    else:                                    # no_lesion / skip_unannotatable
+        c["state"] = action
+        c["reviewed_at"] = now
+        c["reviewer"] = reviewer or None
+    c["history"] = (c.get("history") or []) + [record]
+    _refresh_status(report)
+    summary = _unprompted_summary(report)
+    _write(rp, report)
+    return {"id": candidate_id, "state": c["state"], "human_box": c.get("human_box"),
+            "machine_box": c.get("machine_box"), "unprompted_summary": summary}
+
+
 def _refresh_status(report: dict) -> None:
     pending = [t for t in report.get("two_marks_pending", []) if not t.get("human_box")]
     if report.get("two_marks_pending") and not pending and report.get("status") == "two_marks_pending":
@@ -168,11 +389,112 @@ def _segment_one(d: Path, item: dict, box, label: str, report: dict) -> None:
         item["json_path"] = r["json_path"]
 
 
+def _segment_unprompted(d: Path, item: dict, box, label: str, report: dict) -> None:
+    """分割一条无提示候选：target=item["image"]（原始无十字图），box=item["box"]（机器框，
+    来源 machine_box）。无需 human_box、无需逐张确认。写入保护与既有 JSON 跳过同 _segment_one。
+    成功后 state=needs_final_review（机器草稿，待人终审），segment_result/json_path 留痕。"""
+    try:
+        r = preannotate(d, lesions=[{"label": label, "box": box}],
+                        image=item["image"], require_reference=False)
+    except FileExistsError:
+        # 已有 JSON（可能含人工修正）：不覆盖；状态转待终审，人决定接受/否定
+        item["skipped"] = "already_annotated"
+        item["json_path"] = str(Path(item["image"]).with_suffix(".json"))
+        item["state"] = "needs_final_review"
+        return
+    except (ValueError, FileNotFoundError, IOError) as exc:
+        report.setdefault("needs_review", []).append(
+            {"candidate": item["id"], "image": item["image"],
+             "reasons": [f"unprompted_segmentation_failed:{exc}"]})
+        return
+    item["segment_result"] = {"status": r["status"], "backend": r["backend"],
+                              "n_shapes": r["n_shapes"]}
+    if r["status"] in ("empty_mask", "partial"):
+        report.setdefault("needs_review", []).append(
+            {"candidate": item["id"], "image": item["image"],
+             "reasons": [f"unprompted_segmentation_{r['status']}"]})
+    if r.get("json_path"):
+        item["segmented"] = True
+        item["json_path"] = r["json_path"]
+        item["state"] = "needs_final_review"
+
+
+def segment_unprompted(report_path, label: str, *, allow_external_write: bool = False) -> dict:
+    """**主入口**：对所有 state=machine_candidate 的无提示候选，直接用机器框
+    （item["box"]，来源 machine_box）在 item["image"] 上 preannotate 生成分割草稿。
+
+    不逐张确认机器框位置；人只在最后统一审查（review_unprompted）。
+    - 无需 human_box；成功后 state=needs_final_review，segment_result/json_path 留痕；
+      机器 mask 候选路径（candidate_mask_path）保留供终审比对；
+    - source_dir 写保护同 segment_ready；已有 JSON 一律不覆盖（记 skipped=already_annotated）；
+    - 失败进 needs_review（state 保持 machine_candidate，可 retry 重跑）；
+    - 幂等：已分割/已跳过的候选不重复 attempt，不覆盖已有结果；
+    - 未终审草稿不算人工完成：返回的 unprompted_summary.queue_status 只反映真实进度。
+    """
+    if not label:
+        raise ValueError("segment 需要显式给 label（mass/cystic/mixed）")
+    rp = Path(report_path)
+    report = _read(rp)
+    d = Path(report.get("source_dir", "")).resolve()
+    if not d.is_dir():
+        raise FileNotFoundError("报告里的 source_dir 不存在，无法落分割结果")
+    if not allow_external_write and not folder_pipeline._inside_patients_root(d):
+        raise ValueError("segment 会往输入文件夹写 JSON 与中间目录，而它不在 data/patients/ 脱敏目录内；"
+                         "确认可写请传 allow_external_write=True")
+    todo = [c for c in report.get("unprompted_candidates", [])
+            if c.get("state") == "machine_candidate" and not c.get("segmented")]
+    # 同一张图可能有多个机器候选：必须合并成一次多病灶 preannotate，不能由
+    # “已有 JSON 不覆盖”把第二个候选静默丢掉。
+    groups = {}
+    for c in todo:
+        groups.setdefault(c["image"], []).append(c)
+    for image, items in groups.items():
+        existing = Path(image).with_suffix(".json").exists()
+        if existing:
+            for c in items:
+                c["skipped"] = "already_annotated"
+                c["json_path"] = str(Path(image).with_suffix(".json"))
+                c["state"] = "needs_final_review"
+            continue
+        try:
+            r = preannotate(d, lesions=[{"label": label, "box": c["box"]} for c in items],
+                            image=image, require_reference=False)
+        except (ValueError, FileNotFoundError, IOError) as exc:
+            for c in items:
+                report.setdefault("needs_review", []).append(
+                    {"candidate": c["id"], "image": image,
+                     "reasons": [f"unprompted_segmentation_failed:{exc}"]})
+            continue
+        for c in items:
+            c["segment_result"] = {"status": r["status"], "backend": r["backend"],
+                                   "n_shapes": r["n_shapes"]}
+        for i in r.get("empty_lesions", []):
+            report.setdefault("needs_review", []).append(
+                {"candidate": items[i]["id"], "image": image,
+                 "reasons": [f"unprompted_segmentation_{r['status']}"]})
+        if r.get("json_path"):
+            for c in items:
+                c["segmented"] = True
+                c["json_path"] = r["json_path"]
+                c["state"] = "needs_final_review"
+    summary = _unprompted_summary(report)
+    report["n_needs_review"] = len(report.get("needs_review", []))
+    _write(rp, report)
+    return {"n_attempted": len(todo),
+            "n_segmented": sum(1 for c in todo if c.get("segmented")),
+            "n_skipped_existing": sum(1 for c in todo if c.get("skipped")),
+            "n_failed": sum(1 for c in todo
+                            if not c.get("segmented") and not c.get("skipped")),
+            "unprompted_summary": summary}
+
+
 def segment_ready(report_path, label: str, *, allow_external_write: bool = False) -> dict:
-    """对就绪项分割：未分割的四标记草稿 + 已确认人拉框的两标记。
+    """对就绪项分割：未分割的四标记草稿 + 已确认人拉框的两标记 + 已确认的无提示候选。
 
     label 必填（mass/cystic/mixed）；分割落在输入文件夹（report.source_dir），
     保护规则与 folder_pipeline.run_folder 一致。已有 JSON 不覆盖。返回统计。
+    无提示候选只有在人工确认（human_box_ready）后才进 todoU；no_lesion /
+    skip_unannotatable 永不分。未审核的 machine_candidate 不得算作完成。
     """
     if not label:
         raise ValueError("segment 需要显式给 label（mass/cystic/mixed）")
@@ -189,15 +511,23 @@ def segment_ready(report_path, label: str, *, allow_external_write: bool = False
              if not x.get("segmented") and not x.get("skipped")]
     todo2 = [x for x in report.get("two_marks_pending", [])
              if x.get("human_box") and not x.get("segmented") and not x.get("skipped")]
+    todoU = [x for x in report.get("unprompted_candidates", [])
+             if x.get("state") in ("human_box_ready", "human_edit_requested") and x.get("human_box")
+             and not x.get("segmented") and not x.get("skipped")]
     for x in todo4:
         _segment_one(d, x, x["box"], label, report)
     for x in todo2:
         _segment_one(d, x, x["human_box"]["box"], label, report)
+    for x in todoU:
+        _segment_unprompted(d, x, x["human_box"]["box"], label, report)
     all_items = report.get("four_marks_drafts", []) + report.get("two_marks_pending", [])
     done = all(x.get("segmented") or x.get("skipped") for x in report.get("four_marks_drafts", [])) and \
         all(x.get("segmented") or x.get("skipped") or not x.get("human_box")
             for x in report.get("two_marks_pending", []))
     waiting = [t for t in report.get("two_marks_pending", []) if not t.get("human_box")]
+    cands = report.get("unprompted_candidates", [])
+    # 无提示队列进度统一由 _unprompted_summary 给出：未终审草稿绝不算人工完成
+    summary = _unprompted_summary(report)
     if len(report.get("needs_review", [])) > n_before:
         report["status"] = "needs_review"
     elif waiting:
@@ -206,7 +536,12 @@ def segment_ready(report_path, label: str, *, allow_external_write: bool = False
         report["status"] = "completed"
     report["n_needs_review"] = len(report.get("needs_review", []))
     _write(rp, report)
-    return {"n_attempted": len(todo4) + len(todo2),
-            "n_segmented": sum(1 for x in todo4 + todo2 if x.get("segmented")),
-            "n_skipped_existing": sum(1 for x in todo4 + todo2 if x.get("skipped")),
-            "n_waiting_box": len(waiting), "status": report["status"]}
+    return {"n_attempted": len(todo4) + len(todo2) + len(todoU),
+            "n_segmented": sum(1 for x in todo4 + todo2 + todoU if x.get("segmented")),
+            "n_skipped_existing": sum(1 for x in todo4 + todo2 + todoU if x.get("skipped")),
+            "n_waiting_box": len(waiting),
+            "n_unprompted_pending": summary["by_state"].get("machine_candidate", 0),
+            "n_unprompted_open": summary["by_state"].get("needs_final_review", 0)
+            + summary["by_state"].get("human_edit_requested", 0),
+            "status": report["status"],
+            "unprompted_summary": summary}
