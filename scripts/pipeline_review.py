@@ -259,11 +259,10 @@ $("cand_retry").onclick=()=>reviewCand("retry",null);
 $("cand_delete").onclick=async()=>{
   if(!cand)return;
   const id=cand.id;
-  const reason=window.prompt("删除这份机器草稿（JSON/AI 基线/掩膜移入 _deleted_drafts_<日期>/，可恢复；原图不删）。原因（可留空）：","");
-  if(reason===null)return;                    // 取消
-  if(!window.confirm("确定删除草稿 "+id+"？原图不会删，草稿移入本机隔离目录可恢复。"))return;
+  // 原因可选，默认留空：删除只需一次确认，最大节省人力。
+  if(!window.confirm("删除草稿 "+id+"？原图不删，草稿移入本机隔离目录可恢复。"))return;
   try{
-    const r=await api("/api/delete-candidate",{dir:cur.dir,id,reviewer:"本机审核",reason});
+    const r=await api("/api/delete-candidate",{dir:cur.dir,id,reviewer:"本机审核",reason:""});
     await reloadFolders(cur.dir);await loadCandidates();
     $("msg").textContent="草稿已移入隔离目录："+JSON.stringify(r.moved||[]);
   }catch(e){$("msg").textContent=e.message;}
@@ -289,7 +288,7 @@ $("confirm").onclick=async()=>{const t=twoEntry();if(!t||!box)return;
 $("seg").onclick=async()=>{const l=$("label").value;if(!l){$("msg").textContent="先选 label。";return;}
   try{const r=await api("/api/segment",{dir:cur.dir,label:l,allow_external_write:$("ext").checked});
     await reloadFolders(cur.dir);$("msg").textContent="分割："+JSON.stringify(r);}catch(e){$("msg").textContent=e.message;}};
-reloadFolders();
+reloadFolders(new URLSearchParams(location.search).get("dir") || undefined);
 </script></body></html>'''
 
 
