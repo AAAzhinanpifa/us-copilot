@@ -102,6 +102,42 @@ class TestCollect(_Case):
         self.assertEqual(set(pub), {"id", "image", "pid", "name", "score", "verdict"})
         self.assertIsNone(pub["verdict"])
 
+    def _set_hint(self, image: Path, bright_frac: float):
+        rp = self.p101 / "report.json"
+        doc = json.loads(rp.read_text(encoding="utf-8"))
+        doc["non_ultrasound_hint"] = [{"image": str(image),
+                                       "screen": {"bright_frac": bright_frac}}]
+        rp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    def test_bright_hint_excludes_text_report_screenshot(self):
+        self._set_hint(self.img_a, 0.9)               # 白底占比 90% → 文字报告截图
+        count = {}
+        items = gallery.collect_items(self.reports, count_out=count)
+        self.assertEqual([Path(it["image"]).name for it in items],
+                         [self.img_b.name, self.img_c.name])
+        self.assertEqual(count["n_excluded_bright"], 1)
+        self.assertTrue(self.img_a.exists())          # 不删原图
+        self.assertTrue(self.json_a.exists())         # 不删草稿
+        # 真实报告的 hint.image 只是文件名（如 20210415151144752.jpg），也要能排除
+        rp = self.p101 / "report.json"
+        doc = json.loads(rp.read_text())
+        doc["non_ultrasound_hint"][0]["image"] = self.img_a.name
+        rp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        count2 = {}
+        items2 = gallery.collect_items(self.reports, count_out=count2)
+        self.assertEqual((len(items2), count2["n_excluded_bright"]), (2, 1))
+        self.assertNotIn(self.img_a.name, [Path(it["image"]).name for it in items2])
+
+    def test_low_bright_or_no_hint_keeps_image(self):
+        self._set_hint(self.img_a, 0.1)               # 10% 未过阈值 → 照常审查
+        count = {}
+        items = gallery.collect_items(self.reports, count_out=count)
+        self.assertEqual(len(items), 3)
+        self.assertEqual(count["n_excluded_bright"], 0)
+        self.assertIn(self.img_a.name, [Path(it["image"]).name for it in items])
+        # P102 报告没有 non_ultrasound_hint，照常全进（通用性）
+        self.assertIn(self.img_c.name, [Path(it["image"]).name for it in items])
+
 
 class TestOverlay(_Case):
     def test_generate_reuse_and_invalidate(self):
@@ -272,6 +308,17 @@ class TestAPI(_Case):
         self.assertAlmostEqual(s["usable_rate"], 0.6667, places=3)
         self.assertLess(s["ci95_low"], s["usable_rate"])
         self.assertGreater(s["ci95_high"], s["usable_rate"])
+        self.assertEqual(s["n_excluded_bright"], 0)        # 无 hint → 0
+        # 报告加白底 hint 后，stats 的 n_total 变少且给出排除数
+        rp = self.p101 / "report.json"
+        doc = json.loads(rp.read_text())
+        doc["non_ultrasound_hint"] = [{"image": str(self.img_a),
+                                       "screen": {"bright_frac": 0.9}}]
+        rp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        st, body, _ = self.call("/api/stats")
+        s2 = json.loads(body)
+        self.assertEqual((s2["n_total"], s2["n_excluded_bright"]), (2, 1))
+        self.assertEqual(self.call("/image?id=0")[0], 200)  # 过滤后的索引仍可用
 
     def test_page_and_route_404(self):
         st, body, ctype = self.call("/")

@@ -69,8 +69,17 @@ def _shapes_of(json_path) -> list[dict]:
     return [s for s in doc.get("shapes", []) if isinstance(s, dict)]
 
 
-def collect_items(report_root) -> list[dict]:
+BRIGHT_HINT_EXCLUDE = 0.25   # 与 twin_matching.NON_US_BRIGHT_FRAC 一致：
+                             # 白底 >25% 视为文字报告截图，**不进人工审查**；
+                             # 不删原图、不删草稿，仅按已有 hint 可逆跳过（不重新读图算像素）。
+
+
+def collect_items(report_root, *, count_out: dict | None = None) -> list[dict]:
     """扫描报告里的 unprompted_candidates，按 image 绝对路径去重后稳定排序。
+
+    报告里 non_ultrasound_hint 的 screen.bright_frac > 0.25 的图（文字报告截图）
+    按绝对路径跳过审查；只用已有 hint、不重新读图，不删原图/草稿。没有 hint 的
+    报告照常全进。被跳过张数写进 count_out["n_excluded_bright"]（若传入）。
 
     返回内部结构（含 candidates/json_path；shapes 按需再解析，见 /image）；
     对外 API 只暴露 id/image/pid/name/score/verdict。
@@ -78,10 +87,31 @@ def collect_items(report_root) -> list[dict]:
     root = Path(report_root)
     by_image: dict[str, dict] = {}
     if not root.is_dir():
+        if count_out is not None:
+            count_out["n_excluded_bright"] = 0
         return []
+    excluded_bright: set[str] = set()          # 绝对路径
+    excluded_names: set[tuple[str, str]] = set()  # (pid, 文件名) 兜底：真实报告的 hint 只写文件名
     for rp in sorted(root.glob("P*/report.json")):
         rep = _read_json(rp, {})
         pid = rp.parent.name
+        for h in rep.get("non_ultrasound_hint", []):
+            if not isinstance(h, dict) or not h.get("image"):
+                continue
+            screen = h.get("screen") or {}
+            frac = screen.get("bright_frac") if isinstance(screen, dict) else None
+            if not (isinstance(frac, (int, float)) and frac > BRIGHT_HINT_EXCLUDE):
+                continue
+            raw = str(h["image"])
+            p = Path(raw)
+            if p.is_absolute():
+                excluded_bright.add(str(p.resolve()))
+            else:
+                # report/hint 里的 image 实际是 basename（例：20210415151144752.jpg）
+                excluded_bright.add(str((rp.parent / p).resolve()))
+                if rep.get("source_dir"):
+                    excluded_bright.add(str((Path(rep["source_dir"]) / p).resolve()))
+            excluded_names.add((pid, p.name))
         for c in rep.get("unprompted_candidates", []):
             image = c.get("image")
             if not image:
@@ -101,7 +131,12 @@ def collect_items(report_root) -> list[dict]:
                 entry["score"] = float(s)
             if c.get("json_path") and entry["json_path"] is None:
                 entry["json_path"] = c["json_path"]
-    items = sorted(by_image.values(), key=lambda e: (e["pid"], e["name"], e["image"]))
+    excluded_keys = {k for k, v in by_image.items()
+                     if k in excluded_bright or (v["pid"], v["name"]) in excluded_names}
+    items = sorted((v for k, v in by_image.items() if k not in excluded_keys),
+                   key=lambda e: (e["pid"], e["name"], e["image"]))
+    if count_out is not None:
+        count_out["n_excluded_bright"] = len(excluded_keys)
     return items
 
 
@@ -228,7 +263,8 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </style></head><body>
 <header>逐张二分类审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>←</kbd> 上一张 / <kbd>U</kbd> 撤销 ·
-橙色=机器候选框 绿色=草稿轮廓 · 大图点击不判定 · 真实影像只在本机，不上传</header>
+橙色=机器候选框 绿色=草稿轮廓 · 大图点击不判定 · 真实影像只在本机，不上传
+<span id="excludednote" class="small"></span></header>
 <div id="bar"><div id="fill"></div></div>
 <main>
 <div id="meta">加载中…</div>
@@ -313,6 +349,7 @@ async function finish(){
     const ci=s.ci95_low==null?"—":`${(100*s.ci95_low).toFixed(1)}%–${(100*s.ci95_high).toFixed(1)}%`;
     $("donebody").innerHTML=`总数 ${s.n_total} · 可用 ${s.n_usable} · 不可用 ${s.n_unusable} · `+
       `可用率 ${rate}（95% CI ${ci}）· 耗时 ${Math.floor(secs/60)}分${secs%60}秒`+
+      `<br>已排除 ${s.n_excluded_bright} 张白底图（文字报告截图，未删原图/草稿）`+
       `<br>判定库：${VERDICTS_PATH}`;
   }catch(e){ $("donebody").textContent=e.message; }
 }
@@ -334,6 +371,8 @@ async function boot(){
   const i=firstPending(0);
   if(i<0){idx=items.length;fill();$("done").style.display="block";finish();}
   else show(i);
+  api("/api/stats").then(s=>{$("excludednote").textContent=
+    "已排除 "+s.n_excluded_bright+" 张白底图（文字报告截图，未删原图/草稿）";}).catch(()=>{});
 }
 $("ok").onclick=()=>judge("usable");
 $("no").onclick=()=>judge("unusable");
@@ -404,8 +443,11 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768):
                     verdicts = load_verdicts(verdicts_path)
                     self.json(200, {"items": [_public_item(it, verdicts) for it in items]})
                 elif u.path == "/api/stats":
-                    items = collect_items(report_root)
-                    self.json(200, compute_stats(items, load_verdicts(verdicts_path)))
+                    count = {}
+                    items = collect_items(report_root, count_out=count)
+                    s = compute_stats(items, load_verdicts(verdicts_path))
+                    s["n_excluded_bright"] = count["n_excluded_bright"]
+                    self.json(200, s)
                 elif u.path == "/image":
                     try:
                         i = int(q.get("id", ["-1"])[0])
@@ -475,8 +517,10 @@ def main():
     parser.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE_ROOT)
     parser.add_argument("--port", type=int, default=8768)
     args = parser.parse_args()
-    items = collect_items(args.report_root)
-    print(f"共 {len(items)} 张待审（按图去重）；判定库：{args.verdicts}", flush=True)
+    count = {}
+    items = collect_items(args.report_root, count_out=count)
+    print(f"共 {len(items)} 张待审（按图去重）；已排除白底图 {count['n_excluded_bright']} 张"
+          "（文字报告截图，未删原图/草稿）；判定库：" + str(args.verdicts), flush=True)
     server, url = make_server(args.report_root, args.verdicts, args.cache_root, args.port)
     print(url, flush=True)
     print("A 可用 / D 不可用 / ← 上一张 / U 撤销；Ctrl+C 结束。真实影像只在本机，不上传。", flush=True)
