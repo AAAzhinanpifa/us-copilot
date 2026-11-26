@@ -1,0 +1,286 @@
+"""逐张二分类快速审查工具（scripts/review_gallery.py）测试。
+
+全部 tmp_path 合成报告 + 合成图，禁用真实数据。
+覆盖：items 去重/排序、叠加缓存生成与复用、判定写入/改判/幂等、undo、
+stats 计数与 Wilson 区间、rate 分母只算已判、非法 verdict 400、
+图片白名单、token/Host 403、已判条目在 /api/items 中可识别（页面据此跳过）。
+
+用法：python -m pytest tests/test_review_gallery.py -q
+"""
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from test_folder_pipeline import make_base  # noqa: E402
+
+import review_gallery as gallery  # noqa: E402
+
+
+def write_labelme_json(image_path: Path, boxes=((100, 80, 300, 260),)) -> Path:
+    shapes = [{"label": "mass",
+               "points": [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]],
+               "shape_type": "polygon", "group_id": None, "flags": {}} for b in boxes]
+    doc = {"version": "5.0.1", "flags": {}, "shapes": shapes,
+           "imagePath": image_path.name, "imageData": None,
+           "imageHeight": 480, "imageWidth": 640}
+    p = image_path.with_suffix(".json")
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+class _Case(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.reports = self.root / "reports"
+        self.verdicts = self.root / "verdicts.json"
+        self.cache = self.root / "cache"
+        self.p101 = self.reports / "P101"
+        self.p102 = self.reports / "P102"
+        for d in (self.p101, self.p102):
+            d.mkdir(parents=True)
+        self.img_a = self.p101 / "20250106150000001.png"
+        self.img_b = self.p101 / "20250106150000002.png"
+        self.img_c = self.p102 / "20250106150000003.png"
+        for i, p in enumerate((self.img_a, self.img_b, self.img_c)):
+            cv2.imwrite(str(p), make_base(seed=20 + i))
+        self.json_a = write_labelme_json(self.img_a)
+        self.json_b = write_labelme_json(self.img_b)
+        # P101：同一张图 a 两个候选（去重为 1 条）+ 图 b 一个候选
+        (self.p101 / "report.json").write_text(json.dumps({
+            "folder_id": "P101", "source_dir": str(self.p101),
+            "unprompted_candidates": [
+                {"id": "a1", "image": str(self.img_a), "box": [80, 60, 280, 240],
+                 "score": 0.61, "state": "needs_final_review", "json_path": str(self.json_a)},
+                {"id": "a2", "image": str(self.img_a), "box": [300, 200, 500, 400],
+                 "score": 0.83, "state": "needs_final_review", "json_path": str(self.json_a)},
+                {"id": "b1", "image": str(self.img_b), "box": [120, 100, 320, 300],
+                 "score": 0.5, "state": "machine_candidate", "json_path": str(self.json_b)},
+            ]}, ensure_ascii=False), encoding="utf-8")
+        # P102：图 c 一个候选、无 JSON（只有框）
+        (self.p102 / "report.json").write_text(json.dumps({
+            "folder_id": "P102", "source_dir": str(self.p102),
+            "unprompted_candidates": [
+                {"id": "c1", "image": str(self.img_c), "box": [140, 120, 360, 320],
+                 "score": 0.72, "state": "machine_box", "json_path": None}]},
+            ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+
+class TestCollect(_Case):
+    def test_dedup_by_image_and_stable_order(self):
+        items = gallery.collect_items(self.reports)
+        self.assertEqual([Path(it["image"]).name for it in items],
+                         [self.img_a.name, self.img_b.name, self.img_c.name])
+        self.assertEqual([it["pid"] for it in items], ["P101", "P101", "P102"])
+        a = items[0]
+        self.assertEqual(len(a["candidates"]), 2)          # 两个候选合并到一张图
+        self.assertAlmostEqual(a["score"], 0.83)           # score 取最高
+        self.assertEqual(a["json_path"], str(self.json_a))
+
+    def test_empty_or_missing_root(self):
+        self.assertEqual(gallery.collect_items(self.root / "nope"), [])
+
+    def test_public_item_shape(self):
+        items = gallery.collect_items(self.reports)
+        pub = gallery._public_item(items[0], {})
+        self.assertEqual(set(pub), {"id", "image", "pid", "name", "score", "verdict"})
+        self.assertIsNone(pub["verdict"])
+
+
+class TestOverlay(_Case):
+    def test_generate_reuse_and_invalidate(self):
+        items = gallery.collect_items(self.reports)
+        it = items[0]
+        it["shapes"] = gallery.item_shapes(it)
+        out = gallery.ensure_overlay(it, self.cache)
+        self.assertTrue(out.is_file())
+        self.assertEqual(out.parent.name, "P101")
+        img = cv2.imread(str(out))
+        self.assertIsNotNone(img)
+        self.assertLessEqual(max(img.shape[:2]), 1400)
+        first = out.stat().st_mtime_ns
+        gallery.ensure_overlay(it, self.cache)              # 缓存新于 JSON → 复用
+        self.assertEqual(out.stat().st_mtime_ns, first)
+        # JSON 更新后（mtime 变新）→ 重新生成
+        import time
+        time.sleep(0.02)
+        write_labelme_json(self.img_a, boxes=((90, 70, 290, 250), (320, 220, 520, 420)))
+        os_utime = self.json_a.stat().st_mtime + 5
+        import os
+        os.utime(self.json_a, (os_utime, os_utime))
+        it["shapes"] = gallery.item_shapes(it)
+        out2 = gallery.ensure_overlay(it, self.cache)
+        self.assertGreater(out2.stat().st_mtime_ns, first)
+        self.assertEqual(out2, out)
+
+    def test_missing_image_raises(self):
+        it = {"id": "x", "image": str(self.root / "missing.png"), "pid": "P1",
+              "name": "missing.png", "candidates": [], "json_path": None}
+        with self.assertRaises(FileNotFoundError):
+            gallery.ensure_overlay(it, self.cache)
+
+
+class TestStats(_Case):
+    def test_wilson_and_rate(self):
+        items = gallery.collect_items(self.reports)          # 3 张
+        self.assertEqual(gallery.compute_stats(items, {}),
+                         {"n_total": 3, "n_judged": 0, "n_usable": 0, "n_unusable": 0,
+                          "n_pending": 3, "usable_rate": None,
+                          "ci95_low": None, "ci95_high": None})
+        verdicts = {items[0]["id"]: {"verdict": "usable"},
+                    items[1]["id"]: {"verdict": "unusable"}}
+        s = gallery.compute_stats(items, verdicts)
+        self.assertEqual((s["n_judged"], s["n_usable"], s["n_unusable"], s["n_pending"]),
+                         (2, 1, 1, 1))
+        self.assertEqual(s["usable_rate"], 0.5)              # 分母只算已判
+        self.assertLess(s["ci95_low"], 0.5)
+        self.assertGreater(s["ci95_high"], 0.5)
+
+    def test_wilson_known_value(self):
+        lo, hi = gallery.wilson_interval(8, 10)              # 0.8 的 Wilson 95%
+        self.assertAlmostEqual(lo, 0.4902, places=3)
+        self.assertAlmostEqual(hi, 0.9433, places=3)
+        self.assertEqual(gallery.wilson_interval(0, 0), (None, None))
+        lo0, _ = gallery.wilson_interval(0, 10)               # 0% 也有上界
+        self.assertGreater(_, 0)
+
+
+class TestAPI(_Case):
+    def setUp(self):
+        super().setUp()
+        self.server, url = gallery.make_server(self.reports, self.verdicts, self.cache, 0)
+        self.base, _, q = url.partition("/?")
+        self.token = q.split("=", 1)[1]
+        self.port = self.server.server_port
+        self.t = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.t.start()
+        self.items = gallery.collect_items(self.reports)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def call(self, path, body=None, token=None, host=None):
+        sep = "&" if "?" in path else "?"
+        url = f"{self.base}{path}{sep}token={token if token is not None else self.token}"
+        headers = {"Host": host or f"127.0.0.1:{self.port}"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers.update({"Content-Type": "application/json",
+                            "X-Review-Token": token if token is not None else self.token})
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read(), resp.headers.get("Content-Type")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers.get("Content-Type")
+
+    def test_gate_and_items(self):
+        self.assertEqual(self.call("/api/items", token="nope")[0], 403)
+        self.assertEqual(self.call("/api/items", host="evil:80")[0], 403)
+        st, body, _ = self.call("/api/items")
+        self.assertEqual(st, 200)
+        items = json.loads(body)["items"]
+        self.assertEqual(len(items), 3)                       # 同图两候选只一条
+        self.assertTrue(all(it["verdict"] is None for it in items))
+        self.assertEqual(items[0]["name"], self.img_a.name)
+
+    def test_image_whitelist(self):
+        st, body, ctype = self.call("/image?id=0")
+        self.assertEqual((st, ctype), (200, "image/jpeg"))
+        img = cv2.imdecode(np.frombuffer(body, "uint8"), cv2.IMREAD_UNCHANGED)
+        self.assertIsNotNone(img)
+        for bad in ("-1", "99", "abc", "../../etc/passwd"):
+            self.assertEqual(self.call(f"/image?id={bad}")[0], 400, bad)
+
+    def test_verdict_write_rejudge_and_persist(self):
+        a, b = self.items[0]["id"], self.items[1]["id"]
+        st, body, _ = self.call("/api/verdict", {"id": a, "verdict": "usable"})
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertEqual((d["n_usable"], d["n_unusable"], d["n_total"], d["rate"]),
+                         (1, 0, 3, 1.0))
+        stored = json.loads(self.verdicts.read_text(encoding="utf-8"))
+        self.assertEqual(stored[a]["verdict"], "usable")
+        self.assertEqual(stored[a]["reviewer"], "本机")
+        self.assertTrue(stored[a]["at"])
+        # 改判覆盖，不新增条目
+        st, body, _ = self.call("/api/verdict", {"id": a, "verdict": "unusable"})
+        d = json.loads(body)
+        self.assertEqual((d["n_usable"], d["n_unusable"], d["rate"]), (0, 1, 0.0))
+        self.assertEqual(len(json.loads(self.verdicts.read_text())), 1)
+        # 幂等重复提交
+        st, body, _ = self.call("/api/verdict", {"id": a, "verdict": "unusable"})
+        self.assertEqual(st, 200)
+        self.assertEqual(len(json.loads(self.verdicts.read_text())), 1)
+        # 已判条目在 items 里可识别（页面据此跳过）
+        st, body, _ = self.call("/api/items")
+        judged = [it for it in json.loads(body)["items"] if it["verdict"]]
+        self.assertEqual([it["id"] for it in judged], [a])
+        st, body, _ = self.call("/api/stats")
+        s = json.loads(body)
+        self.assertEqual((s["n_total"], s["n_judged"], s["n_pending"]), (3, 1, 2))
+        # 另一张也能判定
+        self.assertEqual(self.call("/api/verdict", {"id": b, "verdict": "usable"})[0], 200)
+
+    def test_verdict_rejections(self):
+        a = self.items[0]["id"]
+        for bad in ({"id": a, "verdict": "yes"}, {"id": a}, {"id": "nope", "verdict": "usable"},
+                    {"verdict": "usable"}):
+            self.assertEqual(self.call("/api/verdict", bad)[0], 400, bad)
+        self.assertEqual(self.call("/api/verdict", {"id": a, "verdict": "usable"},
+                                   token="nope")[0], 403)
+        self.assertFalse(self.verdicts.exists())
+
+    def test_undo(self):
+        a, b = self.items[0]["id"], self.items[1]["id"]
+        self.call("/api/verdict", {"id": a, "verdict": "usable"})
+        self.call("/api/verdict", {"id": b, "verdict": "unusable"})
+        st, body, _ = self.call("/api/undo", {"id": a})
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertEqual((d["n_usable"], d["n_unusable"]), (0, 1))
+        self.assertNotIn(a, json.loads(self.verdicts.read_text()))
+        self.assertEqual(self.call("/api/undo", {"id": a})[0], 200)   # 幂等
+        self.assertEqual(self.call("/api/undo", {"id": "nope"})[0], 400)
+
+    def test_stats_after_full_review(self):
+        for it, v in zip(self.items, ("usable", "usable", "unusable")):
+            self.call("/api/verdict", {"id": it["id"], "verdict": v})
+        st, body, _ = self.call("/api/stats")
+        s = json.loads(body)
+        self.assertEqual((s["n_total"], s["n_judged"], s["n_usable"], s["n_unusable"],
+                          s["n_pending"]), (3, 3, 2, 1, 0))
+        self.assertAlmostEqual(s["usable_rate"], 0.6667, places=3)
+        self.assertLess(s["ci95_low"], s["usable_rate"])
+        self.assertGreater(s["ci95_high"], s["usable_rate"])
+
+    def test_page_and_route_404(self):
+        st, body, ctype = self.call("/")
+        self.assertEqual((st, ctype), (200, "text/html; charset=utf-8"))
+        text = body.decode("utf-8")
+        self.assertIn("可用 (A)", text)
+        self.assertIn("不可用 (D)", text)
+        self.assertEqual(self.call("/api/nope")[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
