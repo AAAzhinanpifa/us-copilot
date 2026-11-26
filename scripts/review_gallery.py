@@ -34,6 +34,7 @@ DEFAULT_CACHE_ROOT = ROOT / "data" / "_qc" / "review_cache"
 VERDICTS = ("usable", "unusable")
 MAX_SIDE = 1400
 JPEG_QUALITY = 88
+LINE_ALPHA = 0.5             # 半透明叠加：线下的病灶仍可见
 BOX_COLOR = (30, 110, 240)      # 橙色（BGR）＝机器候选框
 POLY_COLOR = (80, 170, 40)      # 绿色（BGR）＝草稿轮廓
 
@@ -166,40 +167,82 @@ def overlay_path(it: dict, cache_root) -> Path:
     return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}.jpg"
 
 
-def ensure_overlay(it: dict, cache_root) -> Path:
-    """生成（或复用）叠加预览：橙色=全部候选框，绿色=全部 JSON 轮廓。
+def raw_path(it: dict, cache_root) -> Path:
+    return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}_raw.jpg"
 
-    缓存存在且不比 JSON 旧就复用；只缩不放（最大边 1400），质量 88。
-    """
-    out = overlay_path(it, cache_root)
-    if out.is_file() and out.stat().st_mtime >= _json_mtime(it):
-        return out
+
+def _scaled_image(it: dict) -> np.ndarray:
+    """原图只读缩放（最大边 1400，不画线）；不写患者目录。"""
     image = cv2.imread(str(it["image"]), cv2.IMREAD_COLOR)
     if image is None:
         raise FileNotFoundError(f"读不到原图: {it['image']}")
     h, w = image.shape[:2]
-    u = max(1.0, max(h, w) / 900.0)
+    scale = min(1.0, MAX_SIDE / max(h, w))
+    if scale < 1.0:
+        image = cv2.resize(image, (max(1, round(w * scale)), max(1, round(h * scale))),
+                           interpolation=cv2.INTER_AREA)
+    return image
+
+
+def _save_jpeg(path: Path, image: np.ndarray) -> None:
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True)
+    if not cv2.imwrite(str(path), image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]):
+        raise IOError(f"缓存写入失败: {path}")
+
+
+def ensure_raw(it: dict, cache_root) -> Path:
+    """生成（或复用）**无线原图**缩放版：<pid>/<stem>_raw.jpg（最大边 1400、q88）。"""
+    out = raw_path(it, cache_root)
+    src = Path(it["image"])
+    if out.is_file() and src.is_file() and out.stat().st_mtime >= src.stat().st_mtime:
+        return out
+    _save_jpeg(out, _scaled_image(it))
+    return out
+
+
+def ensure_overlay(it: dict, cache_root) -> Path:
+    """生成（或复用）叠加预览：橙色=全部候选框，绿色=全部 JSON 轮廓。
+
+    线宽固定 2px（不随图像尺寸放大），画在独立 mask 上再以 alpha=0.5
+    混合：**只在线覆盖的像素混合**，线下病灶仍可见；无线的像素保持原图。
+    缓存存在且不比 JSON 旧就复用；版本标记 <stem>.v2 保证升级后旧粗线缓存
+    被重画一次。只缩不放（最大边 1400），质量 88。
+    """
+    out = overlay_path(it, cache_root)
+    stamp = out.with_suffix(".v2")
+    if (out.is_file() and stamp.is_file()
+            and out.stat().st_mtime >= _json_mtime(it)):
+        return out
+    original = cv2.imread(str(it["image"]), cv2.IMREAD_COLOR)
+    if original is None:
+        raise FileNotFoundError(f"读不到原图: {it['image']}")
+    h, w = original.shape[:2]
+    lines = np.zeros_like(original)
     for c in it.get("candidates", []):
         box = c.get("box")
         if not box or len(box) != 4:
             continue
         x1, y1, x2, y2 = (int(round(float(v))) for v in box)
-        cv2.rectangle(image, (x1, y1), (x2, y2), BOX_COLOR, max(2, int(round(3 * u))))
+        cv2.rectangle(lines, (x1, y1), (x2, y2), BOX_COLOR, 2)
     shapes = it["shapes"] if "shapes" in it else item_shapes(it)
     for s in shapes:
         pts = s.get("points") or []
         if len(pts) < 3:
             continue
-        cv2.polylines(image, [np.array(pts, np.int32)], True, POLY_COLOR,
-                      max(2, int(round(3 * u))))
+        cv2.polylines(lines, [np.array(pts, np.int32)], True, POLY_COLOR, 2)
+    # 框/轮廓按原图坐标画，再与图同比例缩放，保证位置对齐
     scale = min(1.0, MAX_SIDE / max(h, w))
     if scale < 1.0:
-        image = cv2.resize(image, (max(1, round(w * scale)), max(1, round(h * scale))),
-                           interpolation=cv2.INTER_AREA)
-    if not out.parent.exists():
-        out.parent.mkdir(parents=True)
-    if not cv2.imwrite(str(out), image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]):
-        raise IOError(f"缓存写入失败: {out}")
+        size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        original = cv2.resize(original, size, interpolation=cv2.INTER_AREA)
+        lines = cv2.resize(lines, size, interpolation=cv2.INTER_NEAREST)
+    covered = np.any(lines > 0, axis=2)
+    blended = cv2.addWeighted(original, 1 - LINE_ALPHA, lines, LINE_ALPHA, 0)
+    original[covered] = blended[covered]
+    _save_jpeg(out, original)
+    if not stamp.exists():
+        stamp.touch()
     return out
 
 
@@ -249,8 +292,14 @@ header{padding:10px 18px;background:#161d23;border-bottom:1px solid #28333c;font
 #bar{height:4px;background:#28333c}#fill{height:4px;background:#2e9e5b;width:0}
 main{padding:12px 18px;max-width:1500px;margin:0 auto}
 #meta{font-size:15px;margin:6px 0 10px}
-#wrap{display:flex;justify-content:center;background:#000;border-radius:10px;min-height:320px}
-#pic{max-width:100%;max-height:calc(100vh - 300px);object-fit:contain;display:block;cursor:default}
+#modebar{margin:2px 0 8px;font-size:13px}#modebar select{font:inherit;padding:4px 8px}
+#wrap{display:flex;gap:8px;background:#000;border-radius:10px;min-height:320px;align-items:flex-start}
+#wrap figure{flex:1;min-width:0;margin:0;text-align:center}
+#wrap figcaption{font-size:12px;color:#93a5b3;padding:4px 0 8px}
+#wrap .pic{max-width:100%;max-height:calc(100vh - 330px);object-fit:contain;display:block;margin:auto;cursor:default}
+#wrap[data-mode="raw"] figure:last-child,#wrap[data-mode="overlay"] figure:first-child{display:none}
+@media(max-width:900px){#wrap{flex-direction:column}}
+#legend{color:#ef9a3c}#legend b{color:#6fbf73}
 #btns{display:flex;gap:14px;margin-top:14px}
 #btns button{font-size:20px;padding:14px 0;border-radius:12px;border:0;cursor:pointer;flex:1;color:#fff}
 #ok{background:#1e8e4a}#no{background:#b3261e}
@@ -268,7 +317,15 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 <div id="bar"><div id="fill"></div></div>
 <main>
 <div id="meta">加载中…</div>
-<div id="wrap"><img id="pic" alt=""></div>
+<div id="modebar">显示：<select id="mode">
+  <option value="split">并排（原图 / 机器草稿）</option>
+  <option value="raw">只看原图</option>
+  <option value="overlay">只看叠加</option>
+</select> <span class="small" id="legend">橙色=机器候选框 <b>绿色=草稿轮廓</b> · 大图点击不判定</span></div>
+<div id="wrap" data-mode="split">
+  <figure><img id="picRaw" class="pic" alt="原图（无线）"><figcaption>原图（无线）</figcaption></figure>
+  <figure><img id="pic" class="pic" alt="机器草稿"><figcaption>机器草稿（半透明叠加）</figcaption></figure>
+</div>
 <div id="btns">
   <button id="ok">可用 (A)</button>
   <button id="no">不可用 (D)</button>
@@ -285,7 +342,13 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 <script>
 const token=new URLSearchParams(location.search).get("token");
 const $=id=>document.getElementById(id);
-let items=[],idx=0,verdicts={},history=[],pre=new Image(),t0=Date.now();
+let items=[],idx=0,verdicts={},history=[],pre=new Image(),preRaw=new Image(),t0=Date.now();
+let mode=localStorage.getItem("rg_mode")||"split";   // 只看原图 / 并排 / 只看叠加
+function imgUrl(i,m){return "/image?token="+encodeURIComponent(token)+"&id="+i+"&mode="+m;}
+function applyMode(){
+  if(!["raw","split","overlay"].includes(mode))mode="split";
+  $("mode").value=mode; $("wrap").dataset.mode=mode; localStorage.setItem("rg_mode",mode);
+}
 async function api(path,body){
   const r=await fetch(path+(path.includes("?")?"&":"?")+"token="+encodeURIComponent(token),
     {method:body?"POST":"GET",headers:body?{"Content-Type":"application/json","X-Review-Token":token}:{},
@@ -303,13 +366,16 @@ function fill(){
 }
 function show(i){
   idx=i; const it=cur();
-  if(!it){ $("pic").removeAttribute("src"); $("hint").textContent=""; $("done").style.display="block"; return; }
+  if(!it){ $("pic").removeAttribute("src"); $("picRaw").removeAttribute("src");
+    $("hint").textContent=""; $("done").style.display="block"; return; }
   $("done").style.display="none";
-  $("pic").src="/image?token="+encodeURIComponent(token)+"&id="+idx;
+  $("pic").src=imgUrl(idx,"overlay"); $("picRaw").src=imgUrl(idx,"raw");
   $("hint").textContent=it.pid+" · "+short(it.name)+(it.score!=null?" · score="+it.score:"")+
     (verdicts[it.id]?` · 当前判定：${verdicts[it.id]}`:"");
   fill();
-  const nxt=firstPending(i+1); if(nxt>=0){ pre=new Image(); pre.src="/image?token="+encodeURIComponent(token)+"&id="+nxt; }
+  const nxt=firstPending(i+1);
+  if(nxt>=0){ pre=new Image(); pre.src=imgUrl(nxt,"overlay");
+    preRaw=new Image(); preRaw.src=imgUrl(nxt,"raw"); }
 }
 async function judge(v){
   const it=cur(); if(!it||!["usable","unusable"].includes(v))return;
@@ -364,6 +430,7 @@ function csv(){
   }).catch(e=>$("msg").textContent=e.message);
 }
 async function boot(){
+  applyMode();
   const d=await api("/api/items");
   items=d.items; verdicts={};
   items.forEach(it=>{if(it.verdict)verdicts[it.id]=it.verdict});
@@ -376,6 +443,7 @@ async function boot(){
 }
 $("ok").onclick=()=>judge("usable");
 $("no").onclick=()=>judge("unusable");
+$("mode").onchange=()=>{mode=$("mode").value;applyMode();};
 $("prev").onclick=()=>{ if(idx>0){ idx=Math.max(0,idx-1); while(idx>0&&!cur())idx--; show(idx);} };
 $("undo").onclick=undo;
 $("csv").onclick=csv;
@@ -453,12 +521,18 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768):
                         i = int(q.get("id", ["-1"])[0])
                     except ValueError:
                         raise ValueError("id 必须是整数索引")
+                    mode = q.get("mode", ["overlay"])[0]
+                    if mode not in ("raw", "overlay"):
+                        raise ValueError("mode 只能是 raw 或 overlay")
                     items = collect_items(report_root)
                     if not 0 <= i < len(items):
                         raise ValueError("图片索引越界（只允许 /api/items 里的图）")
                     it = items[i]
-                    it["shapes"] = item_shapes(it)
-                    path = ensure_overlay(it, cache_root)
+                    if mode == "raw":
+                        path = ensure_raw(it, cache_root)
+                    else:
+                        it["shapes"] = item_shapes(it)
+                        path = ensure_overlay(it, cache_root)
                     self.send_body(200, Path(path).read_bytes(), "image/jpeg")
                 else:
                     self.json(404, {"error": "没有这个页面"})

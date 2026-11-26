@@ -239,13 +239,38 @@ class TestAPI(_Case):
         self.assertTrue(all(it["verdict"] is None for it in items))
         self.assertEqual(items[0]["name"], self.img_a.name)
 
-    def test_image_whitelist(self):
-        st, body, ctype = self.call("/image?id=0")
+    def test_image_modes_and_whitelist(self):
+        st, overlay, ctype = self.call("/image?id=0")
         self.assertEqual((st, ctype), (200, "image/jpeg"))
-        img = cv2.imdecode(np.frombuffer(body, "uint8"), cv2.IMREAD_UNCHANGED)
+        img = cv2.imdecode(np.frombuffer(overlay, "uint8"), cv2.IMREAD_UNCHANGED)
         self.assertIsNotNone(img)
+        # mode=raw 返回无线原图缩放版（缓存 <stem>_raw.jpg），内容必须与叠加图不同
+        st, raw, ctype = self.call("/image?id=0&mode=raw")
+        self.assertEqual((st, ctype), (200, "image/jpeg"))
+        self.assertNotEqual(raw, overlay)
+        rimg = cv2.imdecode(np.frombuffer(raw, "uint8"), cv2.IMREAD_UNCHANGED)
+        self.assertEqual(rimg.shape, img.shape)
+        self.assertTrue((self.cache / "P101" / f"{self.img_a.stem}_raw.jpg").is_file())
+        # 非法 mode / 越界索引 / 非整数 id 都拒绝
+        self.assertEqual(self.call("/image?id=0&mode=nope")[0], 400)
         for bad in ("-1", "99", "abc", "../../etc/passwd"):
             self.assertEqual(self.call(f"/image?id={bad}")[0], 400, bad)
+
+    def test_overlay_still_draws_boxes_and_polygons_thin(self):
+        # 细线半透明叠加（固定 2px、alpha 0.5）：仍含框与轮廓，且与原图不同
+        st, overlay, _ = self.call("/image?id=0&mode=overlay")
+        self.assertEqual(st, 200)
+        st, raw, _ = self.call("/image?id=0&mode=raw")
+        self.assertEqual(st, 200)
+        self.assertNotEqual(overlay, raw)
+        out = self.cache / "P101" / f"{self.img_a.stem}.jpg"
+        self.assertTrue(out.is_file())
+        annotated = cv2.imdecode(np.frombuffer(overlay, "uint8"), cv2.IMREAD_COLOR)
+        clean = cv2.imdecode(np.frombuffer(raw, "uint8"), cv2.IMREAD_COLOR)
+        diff = np.abs(annotated.astype(np.int16) - clean.astype(np.int16))
+        ys, xs = np.where(np.any(diff > 12, axis=2))     # >12 才算半透明线（忽略 JPEG 微差）
+        self.assertGreater(len(xs), 100)                 # 确实画上了东西
+        self.assertLess(len(xs), 0.1 * clean.shape[0] * clean.shape[1])  # 细线，不是大片涂色
 
     def test_verdict_write_rejudge_and_persist(self):
         a, b = self.items[0]["id"], self.items[1]["id"]
@@ -326,6 +351,11 @@ class TestAPI(_Case):
         text = body.decode("utf-8")
         self.assertIn("可用 (A)", text)
         self.assertIn("不可用 (D)", text)
+        self.assertIn('id="picRaw"', text)                # 并排原图
+        self.assertIn("原图（无线）", text)
+        self.assertIn('id="mode"', text)                  # 显示模式开关
+        self.assertIn("并排", text)
+        self.assertIn("橙色=机器候选框", text)
         self.assertEqual(self.call("/api/nope")[0], 404)
 
 
