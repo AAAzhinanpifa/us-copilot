@@ -28,6 +28,9 @@ venv/
 .workbuddy/
 .workbuddy-ai/
 
+# Mac 应用构建产物（里面写着本机仓库路径和 Python 路径，不入库）
+dist/
+
 # ---- 编辑器/系统 ----
 .DS_Store
 .idea/

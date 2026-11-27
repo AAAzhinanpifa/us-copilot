@@ -1,0 +1,225 @@
+#!/bin/bash
+# Mac 启动器。只调用现有 CLI 和查看页，不改流水线、不加分割参数。
+set -u
+CONTENTS="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="$(tr -d '\r\n' < "$CONTENTS/Resources/repo_root")"
+PY="$(tr -d '\r\n' < "$CONTENTS/Resources/python")"
+LOG_DIR="$HOME/Library/Logs/US-Copilot"
+STATE_DIR="$HOME/Library/Application Support/US-Copilot"
+REPORT_ROOT="$REPO/data/_qc/folder_pipeline"
+CHILD=""
+
+alert() {
+  [[ "${US_COPILOT_DRY_RUN:-}" == 1 ]] && { echo "alert: $1" >&2; return; }
+  /usr/bin/osascript - "$1" <<'EOF'
+on run argv
+  display dialog (item 1 of argv) with title "US-Copilot" buttons {"好"} default button 1
+end run
+EOF
+}
+
+cleanup() {
+  if [[ -n "$CHILD" ]] && kill -0 "$CHILD" 2>/dev/null; then
+    kill "$CHILD" 2>/dev/null || true
+    wait "$CHILD" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+pipeline_cmd() {
+  PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m us_copilot_core.cli folder-pipeline "$1"
+}
+
+review_cmd() {
+  local port="$1"
+  PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$REPO/scripts/pipeline_review.py" \
+    --root "$REPORT_ROOT" --port "$port"
+}
+
+home_cmd() {
+  local port="$1"
+  PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$REPO/scripts/app_home.py" \
+    --root "$REPORT_ROOT" --port "$port"
+}
+
+run_pipeline() {
+  local folder="$1"
+  if [[ "${US_COPILOT_DRY_RUN:-}" == 1 ]]; then
+    printf 'pipeline:'
+    printf ' %q' "$PY" -m us_copilot_core.cli folder-pipeline "$folder"
+    printf '\n'
+    return 0
+  fi
+  mkdir -p "$LOG_DIR"
+  /usr/bin/osascript -e 'display notification "正在生成报告，不分割、不改原图" with title "US-Copilot"' >/dev/null 2>&1 || true
+  local log="$LOG_DIR/pipeline.log"
+  if ! (cd "$REPO" && pipeline_cmd "$folder") >"$log" 2>&1; then
+    alert "处理失败。日志：$log"
+    return 1
+  fi
+  local summary
+  summary="$(tail -n 8 "$log")"
+  alert "报告已写入项目的 data/_qc/folder_pipeline（不进 git）。
+
+$summary"
+}
+
+open_review() {
+  local port="${US_COPILOT_PORT:-8767}"
+  if [[ "${US_COPILOT_DRY_RUN:-}" == 1 ]]; then
+    printf 'review:'
+    printf ' %q' "$PY" "$REPO/scripts/pipeline_review.py" --root "$REPORT_ROOT" --port "$port"
+    printf '\n'
+    return 0
+  fi
+  mkdir -p "$LOG_DIR" "$STATE_DIR"
+  if [[ -f "$STATE_DIR/review.pid" ]]; then
+    local old
+    old="$(tr -d '\r\n' < "$STATE_DIR/review.pid")"
+    if [[ -n "$old" ]] && kill -0 "$old" 2>/dev/null && [[ -f "$STATE_DIR/review.url" ]]; then
+      /usr/bin/open "$(tr -d '\r\n' < "$STATE_DIR/review.url")"
+      return 0
+    fi
+  fi
+  while /usr/sbin/lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; do
+    port=$((port + 1))
+    if [[ "$port" -gt 8776 ]]; then
+      alert "8767–8776 端口都被占用，查看页没启动。"
+      return 1
+    fi
+  done
+  local log="$LOG_DIR/review.log"
+  : >"$log"
+  (cd "$REPO" && review_cmd "$port") >>"$log" 2>&1 &
+  CHILD=$!
+  echo "$CHILD" > "$STATE_DIR/review.pid"
+  local url="" i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    url="$(grep -m1 -E '^http://127\.0\.0\.1:[0-9]+/' "$log" || true)"
+    if [[ -n "$url" ]]; then
+      break
+    fi
+    if ! kill -0 "$CHILD" 2>/dev/null; then
+      alert "查看页没有启动。日志：$log"
+      CHILD=""
+      return 1
+    fi
+    sleep 0.2
+  done
+  if [[ -z "$url" ]]; then
+    alert "查看页超时未给出地址。日志：$log"
+    return 1
+  fi
+  printf '%s\n' "$url" > "$STATE_DIR/review.url"
+  /usr/bin/open "$url"
+  wait "$CHILD" || true
+  CHILD=""
+}
+
+open_home() {
+  local port="${US_COPILOT_HOME_PORT:-8768}"
+  mkdir -p "$LOG_DIR" "$STATE_DIR"
+  if [[ -f "$STATE_DIR/home.pid" ]]; then
+    local old
+    old="$(tr -d '\r\n' < "$STATE_DIR/home.pid")"
+    if [[ -n "$old" ]] && kill -0 "$old" 2>/dev/null && [[ -f "$STATE_DIR/home.url" ]]; then
+      /usr/bin/open "$(tr -d '\r\n' < "$STATE_DIR/home.url")"
+      return 0
+    fi
+  fi
+  while /usr/sbin/lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; do
+    port=$((port + 1))
+    if [[ "$port" -gt 8776 ]]; then
+      alert "8768–8776 端口都被占用，使用页没启动。"
+      return 1
+    fi
+  done
+  local log="$LOG_DIR/home.log"
+  : >"$log"
+  (cd "$REPO" && home_cmd "$port") >>"$log" 2>&1 &
+  CHILD=$!
+  echo "$CHILD" > "$STATE_DIR/home.pid"
+  local url="" i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    url="$(grep -m1 -E '^http://127\.0\.0\.1:[0-9]+/' "$log" || true)"
+    if [[ -n "$url" ]]; then
+      break
+    fi
+    if ! kill -0 "$CHILD" 2>/dev/null; then
+      alert "使用页没有启动。日志：$log"
+      CHILD=""
+      return 1
+    fi
+    sleep 0.2
+  done
+  if [[ -z "$url" ]]; then
+    alert "使用页超时未给出地址。日志：$log"
+    return 1
+  fi
+  printf '%s\n' "$url" > "$STATE_DIR/home.url"
+  /usr/bin/open "$url"
+  wait "$CHILD" || true
+  CHILD=""
+}
+
+choose_folder() {
+  /usr/bin/osascript <<'EOF'
+POSIX path of (choose folder with prompt "选择一个患者文件夹。只生成报告，不分割、不改原图。")
+EOF
+}
+
+main() {
+  if [[ ! -x "$PY" ]]; then
+    alert "找不到安装时记录的 Python：$PY。请重新运行 packaging/macos/build_app.sh --python <解释器>。"
+    exit 1
+  fi
+  if [[ ! -d "$REPO/us_copilot_core" ]]; then
+    alert "找不到项目目录：$REPO。应用记录的是构建时的路径，项目搬走后需要重新构建。"
+    exit 1
+  fi
+  local action="${US_COPILOT_ACTION:-}"
+  if [[ -z "$action" ]]; then
+    if [[ "${US_COPILOT_DRY_RUN:-}" == 1 ]]; then
+      printf 'home:'
+      printf ' %q' "$PY" "$REPO/scripts/app_home.py" --root "$REPORT_ROOT" --port "${US_COPILOT_HOME_PORT:-8768}"
+      printf '\n'
+      exit 0
+    fi
+    open_home
+    exit 0
+  fi
+  case "$action" in
+    pipeline|处理一个文件夹)
+      local folder="${US_COPILOT_FOLDER:-}"
+      if [[ -z "$folder" ]]; then
+        folder="$(choose_folder)" || exit 0
+        folder="${folder%/}"
+      fi
+      run_pipeline "$folder" || exit 1
+      if [[ "${US_COPILOT_DRY_RUN:-}" == 1 ]]; then
+        open_review
+        exit 0
+      fi
+      local again
+      again="$(/usr/bin/osascript <<'EOF'
+button returned of (display dialog "要打开结果查看页吗？" with title "US-Copilot" buttons {"不用", "打开"} default button "打开")
+EOF
+)" || exit 0
+      if [[ "$again" == "打开" ]]; then
+        open_review
+      fi
+      ;;
+    review|打开已有结果)
+      open_review
+      ;;
+    quit|退出)
+      exit 0
+      ;;
+    *)
+      alert "未知操作：$action"
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

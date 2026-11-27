@@ -49,7 +49,7 @@ canvas{max-width:100%;border:1px solid #d5dee6;cursor:crosshair;touch-action:non
 .tag{display:inline-block;padding:0 6px;border-radius:8px;font-size:11px;background:#e5ecf2}
 .warn{color:#8a4b12} pre{white-space:pre-wrap;font-size:11px;background:#f7f9fb;padding:6px;border-radius:6px;max-height:260px;overflow:auto}
 </style></head><body>
-<header><b>流水线结果</b> · 机器候选，未经真值验证。两标记不自动出框：请在<b>无十字孪生帧</b>上拖出病灶外缘框后确认。仅本机，不上传。</header>
+<header><b>流水线结果</b> · 机器草稿，未经真值验证。两标记不需要人先拉框，人在全部草稿出来后统一看。仅本机，不上传。</header>
 <main>
 <section><b>文件夹</b><div id="folders"></div><hr><b>配对</b><div id="pairs"></div></section>
 <section>
