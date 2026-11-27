@@ -105,7 +105,7 @@ def annotate_candidate(patient_dir, template_image, template_mask=None,
 3. **`--overwrite` 前先 recycle**：覆盖刷新 AI 基线，未回收的人工修正会丢。
 4. **秒数必须真人计**：`log_correction(..., seconds=)` 不能由程序编造。
 5. **候选/机器通过/人工确认三者分离**：`rank_frames` 的分数不是真值；`ground_truth.json` 未补前不得宣称排序准确率。
-6. **隐私**：真实患者影像只在本机渲染，不进 git、不进课程截图、不上传。
+6. **隐私**：临床影像只在本机渲染，不进 git、不进课程截图、不上传。
 
 ---
 

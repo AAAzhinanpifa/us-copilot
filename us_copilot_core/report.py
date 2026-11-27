@@ -28,7 +28,7 @@ def read_report(patient_dir: str | Path, full_text: bool = False) -> dict:
     """解析患者 PDF 报告。
 
     默认只回摘要：超声所见/诊断分段、参照图路径（ref/ 目录，即传播参照集）、
-    病灶关键词命中、全文字数。报告抬头含姓名/病历号等身份信息，
+    病灶关键词命中、全文字数。报告抬头含身份信息，
     full_text=True 才回全文——仅限本机排查，禁止截图或外传。
     无 PDF 时返回 error=no_pdf。
     """

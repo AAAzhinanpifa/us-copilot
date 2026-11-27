@@ -1,6 +1,6 @@
 """文件夹级一键标注流水线回归测试（twin_matching + folder_pipeline + CLI + preannotate 兼容）。
 
-全部用 tmp_path 合成图（cv2 画灰底噪声+亮椭圆），禁用真实患者目录当固件。
+全部用 tmp_path 合成图（cv2 画灰底噪声+亮椭圆），禁用临床数据目录当固件。
 规则来源：docs/一键标注流水线_入口与分流规则_20261123.md §5 第 1–4 步。
 
 用法：python -m pytest tests/test_folder_pipeline.py -q

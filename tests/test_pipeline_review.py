@@ -1,6 +1,6 @@
 """人工环节测试：pipeline_review（core）+ scripts/pipeline_review.py（本机 HTTP 页）。
 
-全部 tmp_path 合成图，禁用真实患者目录。用法：python -m pytest tests/test_pipeline_review.py -q
+全部 tmp_path 合成图，禁用临床数据目录。用法：python -m pytest tests/test_pipeline_review.py -q
 """
 import json
 import os

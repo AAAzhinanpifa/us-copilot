@@ -27,7 +27,7 @@ _SAFE_ID = re.compile(r"P\d{3}[A-Za-z0-9_-]{0,8}")
 def folder_alias(folder) -> str:
     """报告/输出目录用的脱敏名。
 
-    输入文件夹名可能是真实姓名+病历号：只有符合脱敏编号（P###…）的目录名原样使用，
+    输入文件夹名可能含身份标识：只有符合脱敏编号（P###…）的目录名原样使用，
     否则用路径哈希 `folder-<8位>`；真实路径只写进报告的 source_dir（本机、gitignore）。
     """
     d = Path(folder).resolve()

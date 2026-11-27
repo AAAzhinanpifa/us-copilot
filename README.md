@@ -34,13 +34,25 @@ $PY -m pip install numpy opencv-python pymupdf mcp fpdf2
 ## 数据准备（已完成则跳过）
 
 ```bash
-# 真实患者 → 脱敏副本 P001（文件名去掉姓名；PDF 内部仍含信息，仅限本机）
+# 临床患者 → 脱敏副本 P001（文件名去掉身份标识；PDF 内部仍含信息，仅限本机）
 $PY scripts/deidentify.py "<源患者目录>" data/patients/P001
 # 参照帧（带 caliper 的那张）复制进 ref/
-cp "<源>/20220620092716470(患者姓名).jpg" data/patients/P001/ref/ref_01.jpg
+cp "<源>/20220620092716470(身份标识).jpg" data/patients/P001/ref/ref_01.jpg
 # 合成测试患者 P002（无参照）/ P003（报告与参照不符）
 $PY scripts/make_test_patients.py
 ```
+
+## 在 Mac 上安装
+
+这是现有命令的双击入口，不改流水线，也不把 PyTorch / MedSAM2 打进应用。应用记下本仓库和当前 Python 的路径；仓库搬走或换环境后要重新构建。
+
+```bash
+$PY packaging/macos/build_app.sh --python "$PY" --install --dmg
+```
+
+生成 `dist/US-Copilot.app` 和 `dist/US-Copilot.dmg`，并复制到 `~/Applications/US-Copilot.app`。第一次若被系统拦截，按住 Control 点应用再选“打开”。
+
+打开后是一张简表。点「加入文件夹」可以一次多选。表上只列张数、四标记、两标记、排除和复核。两标记不在这里让人拉框。退出应用会关掉这次启动的页面。
 
 ## 医生提示图自动筛选（本机）
 
@@ -106,7 +118,7 @@ $PY -m unittest discover -s tests -v       # 合成患者跑在临时目录，�
 
 ## CLI 验证（A 轨冒烟测试）
 
-> ⚠️ 隐私：P001 是真实患者。下列命令可在本机跑，但**终端输出不得截图/外传**；
+> ⚠️ 隐私：P001 是临床患者。下列命令可在本机跑，但**终端输出不得截图/外传**；
 > 课程截图一律用合成患者 P002/P003。`report` 默认只输出摘要（不含抬头身份信息），
 > `--full` 才输出全文，仅限本机排查。
 
@@ -200,7 +212,7 @@ cp -r skill/us-annotate ~/.claude/skills/
 `environment.freeze.txt`、`deployment.json`。
 
 ```bash
-# 合成图离线冒烟，不打开真实患者，不训练、不启动 MedSAM2
+# 合成图离线冒烟，不打开临床患者，不训练、不启动 MedSAM2
 /Users/zxy/us-copilot/.venv-vlm/bin/python -B \
   /Users/zxy/us-copilot/scripts/vlm_local.py --smoke
 ```

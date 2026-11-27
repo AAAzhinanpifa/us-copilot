@@ -1,4 +1,4 @@
-"""B 轨实测：MedSAM2 在真实患者帧上的 box prompt 分割（单帧 + 相邻帧传播）。
+"""B 轨实测：MedSAM2 在临床帧上的 box prompt 分割（单帧 + 相邻帧传播）。
 
 用法： python scripts/test_medsam2_real.py
 输出： P001/_predictions/ 下叠加图 ref_01_pred.png / prop_XX_pred.png + 掩膜 png

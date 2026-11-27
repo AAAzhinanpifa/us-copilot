@@ -27,7 +27,7 @@ def _have(pid: str) -> bool:
 
 @unittest.skipUnless(os.environ.get("US_TEST_REAL_DATA") == "1", "真实数据测试需显式 US_TEST_REAL_DATA=1")
 class TestRealPatients(unittest.TestCase):
-    """真实患者检索行为（数据不在本机时跳过）。"""
+    """临床数据检索行为（数据不在本机时跳过）。"""
 
     def test_p001_main_segment_ranks_first(self):
         """P001：主肿物段 09:27 应排分钟段第一，且与第二名有可分间隙。"""

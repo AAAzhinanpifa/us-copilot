@@ -1,6 +1,6 @@
 """无医生提示图候选的机器直分 + 最终统一审查测试（pipeline_review core + 本机 HTTP 页）。
 
-全部 tmp_path 合成图（cv2 灰底+亮椭圆），禁用真实患者目录。
+全部 tmp_path 合成图（cv2 灰底+亮椭圆），禁用临床数据目录。
 规则（2026-11-24 用户定稿口径）：机器定位器出框后**直接**分割草稿（不逐张确认机器框），
 人只在最后统一审查：accept / edit_box / no_lesion / skip_unannotatable / retry。
 未终审草稿（needs_final_review / human_edit_requested）不算人工完成；
