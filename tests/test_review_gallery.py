@@ -450,6 +450,9 @@ class TestRejectBox(_Case):
         self.assertIn("boxbar", text)
         self.assertIn("toggle-box", text)
         self.assertIn("rejected_boxes", text)
+        self.assertIn('k==="1"', text)                    # 数字键取消框
+        self.assertIn('k==="2"', text)
+        self.assertNotIn('k==="1"||k==="A"', text)        # 1/2 不再当图级判定备用键
 
     def test_rejected_does_not_change_stats(self):
         s0 = json.loads(self.call("/api/stats")[1])

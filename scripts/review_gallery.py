@@ -372,7 +372,7 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 .small{color:#93a5b3;font-size:13px}
 kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </style></head><body>
-<header>逐张三分类审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>S</kbd> 不确定 / <kbd>←</kbd> 上一张 / <kbd>U</kbd> 撤销 ·
+<header>逐张三分类审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>S</kbd> 不确定 / <kbd>←</kbd> 上一张 / <kbd>U</kbd> 撤销 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 ·
 橙色=机器候选框 绿色=草稿轮廓 · 大图点击不判定 · 真实影像只在本机，不上传
 <span id="excludednote" class="small"></span></header>
 <div id="bar"><div id="fill"></div></div>
@@ -436,7 +436,7 @@ function renderBoxes(it){
   const rej=rejected[it.id]||[];
   for(let b=0;b<n;b++){
     const btn=document.createElement("button");
-    btn.textContent="框"+(b+1)+(rej.includes(b)?"（已取消）":"");
+    btn.textContent="框"+(b+1)+" ["+(b+1)+"]"+(rej.includes(b)?"（已取消）":"");
     if(rej.includes(b))btn.classList.add("rej");
     btn.onclick=()=>toggleBox(it,b);
     bar.appendChild(btn);
@@ -550,9 +550,13 @@ $("csv").onclick=csv;
 document.addEventListener("keydown",e=>{
   if(e.target&&/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
   const k=e.key;
-  if(k==="a"||k==="A"||k==="1"){e.preventDefault();judge("usable");}
-  else if(k==="s"||k==="S"||k==="3"){e.preventDefault();judge("unsure");}
-  else if(k==="d"||k==="D"||k==="2"){e.preventDefault();judge("unusable");}
+  if(k==="a"||k==="A"){e.preventDefault();judge("usable");}
+  else if(k==="s"||k==="S"){e.preventDefault();judge("unsure");}
+  else if(k==="d"||k==="D"){e.preventDefault();judge("unusable");}
+  else if(k==="1"||k==="2"){                 // 数字键 = 取消/恢复对应编号的框
+    const it=cur();
+    if(it && (it.n_boxes||0)>(k==="1"?0:1)){e.preventDefault();toggleBox(it,Number(k)-1);}
+  }
   else if(k==="ArrowLeft"){e.preventDefault();$("prev").onclick();}
   else if(k==="u"||k==="U"){e.preventDefault();undo();}
 });
