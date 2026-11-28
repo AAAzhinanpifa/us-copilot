@@ -177,7 +177,8 @@ class TestStats(_Case):
     def test_wilson_and_rate(self):
         items = gallery.collect_items(self.reports)          # 3 张
         self.assertEqual(gallery.compute_stats(items, {}),
-                         {"n_total": 3, "n_judged": 0, "n_usable": 0, "n_unusable": 0,
+                          {"n_total": 3, "n_judged": 0, "n_usable": 0, "n_unusable": 0,
+                          "n_unsure": 0, "n_done": 0,
                           "n_pending": 3, "usable_rate": None,
                           "ci95_low": None, "ci95_high": None})
         verdicts = {items[0]["id"]: {"verdict": "usable"},
@@ -456,6 +457,77 @@ class TestRejectBox(_Case):
         s1 = json.loads(self.call("/api/stats")[1])
         self.assertEqual(s0["n_judged"], s1["n_judged"])
         self.assertEqual(s0["usable_rate"], s1["usable_rate"])
+
+
+class TestUnsure(_Case):
+    """第三类判定「不确定」：单独统计，不进可用率分母，算已处理。"""
+
+    def setUp(self):
+        super().setUp()
+        self.server, url = gallery.make_server(self.reports, self.verdicts, self.cache, 0)
+        self.base, _, q = url.partition("/?")
+        self.token = q.split("=", 1)[1]
+        self.port = self.server.server_port
+        self.t = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.t.start()
+        self.items = gallery.collect_items(self.reports)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def call(self, path, body=None, token=None, host=None):
+        sep = "&" if "?" in path else "?"
+        url = f"{self.base}{path}{sep}token={token if token is not None else self.token}"
+        headers = {"Host": host or f"127.0.0.1:{self.port}"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers.update({"Content-Type": "application/json",
+                            "X-Review-Token": token if token is not None else self.token})
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read(), resp.headers.get("Content-Type")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers.get("Content-Type")
+
+    def test_unsure_is_accepted(self):
+        cid = self.items[0]["id"]
+        st, body, _ = self.call("/api/verdict", {"id": cid, "verdict": "unsure"})
+        self.assertEqual(st, 200)
+        doc = json.loads(self.verdicts.read_text(encoding="utf-8"))
+        self.assertEqual(doc[cid]["verdict"], "unsure")
+
+    def test_unsure_excluded_from_rate_denominator(self):
+        a, b, c = [x["id"] for x in self.items[:3]]
+        self.call("/api/verdict", {"id": a, "verdict": "usable"})
+        self.call("/api/verdict", {"id": b, "verdict": "unusable"})
+        self.call("/api/verdict", {"id": c, "verdict": "unsure"})
+        st, body, _ = self.call("/api/stats")
+        s = json.loads(body)
+        self.assertEqual(s["n_usable"], 1)
+        self.assertEqual(s["n_unusable"], 1)
+        self.assertEqual(s["n_unsure"], 1)
+        self.assertEqual(s["n_judged"], 2)      # 可用率分母只含明确判定
+        self.assertEqual(s["usable_rate"], 0.5)
+        self.assertEqual(s["n_done"], 3)        # 不确定也算已处理
+        self.assertEqual(s["n_pending"], s["n_total"] - 3)
+
+    def test_unsure_not_in_pending_items(self):
+        cid = self.items[0]["id"]
+        self.call("/api/verdict", {"id": cid, "verdict": "unsure"})
+        st, body, _ = self.call("/api/items")
+        it = next(x for x in json.loads(body)["items"] if x["id"] == cid)
+        self.assertEqual(it["verdict"], "unsure")  # 有判定→页面跳过
+
+    def test_page_has_unsure_button_and_shortcut(self):
+        text = self.call("/")[1].decode("utf-8")
+        self.assertIn('id="unsure"', text)
+        self.assertIn("不确定 (S)", text)
+        self.assertIn('judge("unsure")', text)
+        self.assertIn('k==="s"', text)
 
 
 if __name__ == "__main__":

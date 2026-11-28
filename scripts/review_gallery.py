@@ -31,7 +31,7 @@ from us_copilot_core import labelme_io  # noqa: E402
 DEFAULT_REPORT_ROOT = ROOT / "data" / "_qc" / "trial_15_v3"
 DEFAULT_VERDICTS = ROOT / "data" / "_qc" / "review_verdicts.json"
 DEFAULT_CACHE_ROOT = ROOT / "data" / "_qc" / "review_cache"
-VERDICTS = ("usable", "unusable")
+VERDICTS = ("usable", "unusable", "unsure")
 MAX_SIDE = 1400
 JPEG_QUALITY = 88
 LINE_ALPHA = 0.5             # 半透明叠加：线下的病灶仍可见
@@ -315,7 +315,7 @@ def wilson_interval(k: int, n: int, z: float = 1.96):
 def compute_stats(items: list[dict], verdicts: dict) -> dict:
     """rate 只按已判定算（分母 n_judged）；n=0 时 rate/CI 为 null。"""
     n_total = len(items)
-    n_usable = n_unusable = 0
+    n_usable = n_unusable = n_unsure = 0
     for it in items:
         v = verdicts.get(it["id"])
         state = v.get("verdict") if isinstance(v, dict) else None
@@ -323,11 +323,17 @@ def compute_stats(items: list[dict], verdicts: dict) -> dict:
             n_usable += 1
         elif state == "unusable":
             n_unusable += 1
+        elif state == "unsure":
+            n_unsure += 1
+    # 可用率分母只含明确判定（usable+unusable）；不确定单独统计、不算已判定。
     n_judged = n_usable + n_unusable
     rate = round(n_usable / n_judged, 4) if n_judged else None
     lo, hi = wilson_interval(n_usable, n_judged)
+    # unsure 也算"已处理过"，不再留在待审队列里。
     return {"n_total": n_total, "n_judged": n_judged, "n_usable": n_usable,
-            "n_unusable": n_unusable, "n_pending": n_total - n_judged,
+            "n_unusable": n_unusable, "n_unsure": n_unsure,
+            "n_done": n_judged + n_unsure,
+            "n_pending": n_total - n_judged - n_unsure,
             "usable_rate": rate, "ci95_low": lo, "ci95_high": hi}
 
 
@@ -357,7 +363,7 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 #boxbar button.rej{background:#5a2020;color:#ffb4ad;border-color:#8a3a34;text-decoration:line-through}
 #btns{display:flex;gap:14px;margin-top:14px}
 #btns button{font-size:20px;padding:14px 0;border-radius:12px;border:0;cursor:pointer;flex:1;color:#fff}
-#ok{background:#1e8e4a}#no{background:#b3261e}
+#ok{background:#1e8e4a}#no{background:#b3261e}#unsure{background:#8a6d1f}
 #sub{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}
 #sub button,#sub a{font-size:14px;padding:8px 14px;border-radius:8px;border:1px solid #3a4a56;background:#1b242c;color:#dbe6ee;cursor:pointer;text-decoration:none}
 #msg{color:#ffcf70;font-size:13px;min-height:20px;margin-top:8px}
@@ -366,7 +372,7 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 .small{color:#93a5b3;font-size:13px}
 kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </style></head><body>
-<header>逐张二分类审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>←</kbd> 上一张 / <kbd>U</kbd> 撤销 ·
+<header>逐张三分类审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>S</kbd> 不确定 / <kbd>←</kbd> 上一张 / <kbd>U</kbd> 撤销 ·
 橙色=机器候选框 绿色=草稿轮廓 · 大图点击不判定 · 真实影像只在本机，不上传
 <span id="excludednote" class="small"></span></header>
 <div id="bar"><div id="fill"></div></div>
@@ -384,6 +390,7 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 <div id="boxbar"></div>
 <div id="btns">
   <button id="ok">可用 (A)</button>
+  <button id="unsure">不确定 (S)</button>
   <button id="no">不可用 (D)</button>
 </div>
 <div id="sub">
@@ -457,15 +464,16 @@ function show(i){
   $("done").style.display="none";
   renderBoxes(it);
   $("pic").src=imgUrl(idx,"overlay"); $("picRaw").src=imgUrl(idx,"raw");
+  const VL={usable:"可用",unusable:"不可用",unsure:"不确定"};
   $("hint").textContent=it.pid+" · "+short(it.name)+(it.score!=null?" · score="+it.score:"")+
-    (verdicts[it.id]?` · 当前判定：${verdicts[it.id]}`:"");
+    (verdicts[it.id]?` · 当前判定：${VL[verdicts[it.id]]||verdicts[it.id]}`:"");
   fill();
   const nxt=firstPending(i+1);
   if(nxt>=0){ pre=new Image(); pre.src=imgUrl(nxt,"overlay");
     preRaw=new Image(); preRaw.src=imgUrl(nxt,"raw"); }
 }
 async function judge(v){
-  const it=cur(); if(!it||!["usable","unusable"].includes(v))return;
+  const it=cur(); if(!it||!["usable","unusable","unsure"].includes(v))return;
   const prev=verdicts[it.id]||null;
   verdicts[it.id]=v; history.push({id:it.id,prev});           // 乐观更新：连按不卡
   const at=idx; showNextFrom(at);
@@ -500,8 +508,8 @@ async function finish(){
     const secs=Math.round((Date.now()-t0)/1000);
     const rate=s.usable_rate==null?"—":(100*s.usable_rate).toFixed(1)+"%";
     const ci=s.ci95_low==null?"—":`${(100*s.ci95_low).toFixed(1)}%–${(100*s.ci95_high).toFixed(1)}%`;
-    $("donebody").innerHTML=`总数 ${s.n_total} · 可用 ${s.n_usable} · 不可用 ${s.n_unusable} · `+
-      `可用率 ${rate}（95% CI ${ci}）· 耗时 ${Math.floor(secs/60)}分${secs%60}秒`+
+    $("donebody").innerHTML=`总数 ${s.n_total} · 可用 ${s.n_usable} · 不可用 ${s.n_unusable} · 不确定 ${s.n_unsure} · `+
+      `可用率 ${rate}（95% CI ${ci}，只按明确判定算；不确定不计入分母）· 耗时 ${Math.floor(secs/60)}分${secs%60}秒`+
       `<br>已排除 ${s.n_excluded_bright} 张白底图（文字报告截图，未删原图/草稿）`+
       `<br>判定库：${VERDICTS_PATH}`;
   }catch(e){ $("donebody").textContent=e.message; }
@@ -533,6 +541,7 @@ async function boot(){
     "已排除 "+s.n_excluded_bright+" 张白底图（文字报告截图，未删原图/草稿）";}).catch(()=>{});
 }
 $("ok").onclick=()=>judge("usable");
+$("unsure").onclick=()=>judge("unsure");
 $("no").onclick=()=>judge("unusable");
 $("mode").onchange=()=>{mode=$("mode").value;applyMode();};
 $("prev").onclick=()=>{ if(idx>0){ idx=Math.max(0,idx-1); while(idx>0&&!cur())idx--; show(idx);} };
@@ -542,6 +551,7 @@ document.addEventListener("keydown",e=>{
   if(e.target&&/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
   const k=e.key;
   if(k==="a"||k==="A"||k==="1"){e.preventDefault();judge("usable");}
+  else if(k==="s"||k==="S"||k==="3"){e.preventDefault();judge("unsure");}
   else if(k==="d"||k==="D"||k==="2"){e.preventDefault();judge("unusable");}
   else if(k==="ArrowLeft"){e.preventDefault();$("prev").onclick();}
   else if(k==="u"||k==="U"){e.preventDefault();undo();}
