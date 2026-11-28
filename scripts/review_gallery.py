@@ -146,10 +146,34 @@ def item_shapes(it: dict) -> list[dict]:
     return _shapes_of(it.get("json_path"))
 
 
+def rejected_of(verdicts: dict, image_id: str) -> list[int]:
+    """该图被人工取消的候选框序号（0-based）；只在判定库留痕，不删患者 JSON。"""
+    v = verdicts.get(image_id)
+    if not isinstance(v, dict):
+        return []
+    raw = v.get("rejected_boxes") or []
+    return sorted({int(i) for i in raw if isinstance(i, int) and i >= 0})
+
+
+def toggle_rejected(verdicts: dict, image_id: str, index: int) -> list[int]:
+    """切换某个候选框的取消状态；返回更新后的序号列表。"""
+    cur = set(rejected_of(verdicts, image_id))
+    if index in cur:
+        cur.discard(index)
+    else:
+        cur.add(index)
+    v = verdicts.setdefault(image_id, {})
+    v["rejected_boxes"] = sorted(cur)
+    v["at"] = datetime.now().isoformat(timespec="seconds")
+    return sorted(cur)
+
+
 def _public_item(it: dict, verdicts: dict) -> dict:
     v = verdicts.get(it["id"])
     return {"id": it["id"], "image": it["image"], "pid": it["pid"], "name": it["name"],
-            "score": it["score"], "verdict": v.get("verdict") if isinstance(v, dict) else None}
+            "score": it["score"], "verdict": v.get("verdict") if isinstance(v, dict) else None,
+            "n_boxes": len(it.get("candidates", [])),
+            "rejected_boxes": rejected_of(verdicts, it["id"])}
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +188,9 @@ def _json_mtime(it: dict) -> float:
 
 
 def overlay_path(it: dict, cache_root) -> Path:
-    return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}.jpg"
+    # 版本戳随 rejected 签名变化：取消/恢复某个框后缓存立即失效重画。
+    sig = "-".join(str(i) for i in it.get("rejected", [])) or "all"
+    return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}_r{sig}.jpg"
 
 
 def raw_path(it: dict, cache_root) -> Path:
@@ -219,14 +245,21 @@ def ensure_overlay(it: dict, cache_root) -> Path:
         raise FileNotFoundError(f"读不到原图: {it['image']}")
     h, w = original.shape[:2]
     lines = np.zeros_like(original)
-    for c in it.get("candidates", []):
+    # 被人工取消的候选框序号：只跳过叠加显示，不删患者 JSON 里的轮廓。
+    rejected = set(it.get("rejected") or [])
+    for ci, c in enumerate(it.get("candidates", [])):
+        if ci in rejected:
+            continue
         box = c.get("box")
         if not box or len(box) != 4:
             continue
         x1, y1, x2, y2 = (int(round(float(v))) for v in box)
         cv2.rectangle(lines, (x1, y1), (x2, y2), BOX_COLOR, 2)
     shapes = it["shapes"] if "shapes" in it else item_shapes(it)
-    for s in shapes:
+    # 候选与 shape 一一对应（同图多病灶合并时按 lesions 顺序写），按序号跳过。
+    for si, s in enumerate(shapes):
+        if si in rejected:
+            continue
         pts = s.get("points") or []
         if len(pts) < 3:
             continue
@@ -300,6 +333,10 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 #wrap[data-mode="raw"] figure:last-child,#wrap[data-mode="overlay"] figure:first-child{display:none}
 @media(max-width:900px){#wrap{flex-direction:column}}
 #legend{color:#ef9a3c}#legend b{color:#6fbf73}
+#boxbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;min-height:34px}
+#boxbar button{font-size:13px;padding:6px 12px;border-radius:8px;border:1px solid #3a4a56;
+  background:#1b242c;color:#dbe6ee;cursor:pointer}
+#boxbar button.rej{background:#5a2020;color:#ffb4ad;border-color:#8a3a34;text-decoration:line-through}
 #btns{display:flex;gap:14px;margin-top:14px}
 #btns button{font-size:20px;padding:14px 0;border-radius:12px;border:0;cursor:pointer;flex:1;color:#fff}
 #ok{background:#1e8e4a}#no{background:#b3261e}
@@ -326,6 +363,7 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
   <figure><img id="picRaw" class="pic" alt="原图（无线）"><figcaption>原图（无线）</figcaption></figure>
   <figure><img id="pic" class="pic" alt="机器草稿"><figcaption>机器草稿（半透明叠加）</figcaption></figure>
 </div>
+<div id="boxbar"></div>
 <div id="btns">
   <button id="ok">可用 (A)</button>
   <button id="no">不可用 (D)</button>
@@ -342,7 +380,7 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 <script>
 const token=new URLSearchParams(location.search).get("token");
 const $=id=>document.getElementById(id);
-let items=[],idx=0,verdicts={},history=[],pre=new Image(),preRaw=new Image(),t0=Date.now();
+let items=[],idx=0,verdicts={},rejected={},history=[],pre=new Image(),preRaw=new Image(),t0=Date.now();
 let mode=localStorage.getItem("rg_mode")||"split";   // 只看原图 / 并排 / 只看叠加
 function imgUrl(i,m){return "/image?token="+encodeURIComponent(token)+"&id="+i+"&mode="+m;}
 function applyMode(){
@@ -364,11 +402,42 @@ function fill(){
   $("fill").style.width=(items.length?100*judged/items.length:0)+"%"; 
   $("meta").textContent=`第 ${Math.min(idx+1,items.length)}/${items.length} 张 · 已判 ${judged} · 待判 ${items.length-judged}`;
 }
+function renderBoxes(it){
+  const bar=$("boxbar"); bar.replaceChildren();
+  const n=it.n_boxes||0;
+  if(n<2)return;                       // 单框图不显示取消按钮
+  const lab=document.createElement("span"); lab.className="small"; lab.textContent="取消误检框：";
+  bar.appendChild(lab);
+  const rej=rejected[it.id]||[];
+  for(let b=0;b<n;b++){
+    const btn=document.createElement("button");
+    btn.textContent="框"+(b+1)+(rej.includes(b)?"（已取消）":"");
+    if(rej.includes(b))btn.classList.add("rej");
+    btn.onclick=()=>toggleBox(it,b);
+    bar.appendChild(btn);
+  }
+}
+async function toggleBox(it,b){
+  const curRej=rejected[it.id]||[];
+  const next=curRej.includes(b)?curRej.filter(x=>x!==b):[...curRej,b].sort((x,y)=>x-y);
+  rejected[it.id]=next; renderBoxes(it);          // 乐观更新
+  // 刷新叠加图（URL 加随机参数绕开缓存）
+  $("pic").src=imgUrl(idx,"overlay")+"&t="+Date.now();
+  try{
+    await api("/api/toggle-box",{id:it.id,index:b});
+    $("msg").textContent="";
+  }catch(e){
+    rejected[it.id]=curRej; renderBoxes(it);
+    $("pic").src=imgUrl(idx,"overlay")+"&t="+Date.now();
+    $("msg").textContent="取消框失败："+e.message;
+  }
+}
 function show(i){
   idx=i; const it=cur();
   if(!it){ $("pic").removeAttribute("src"); $("picRaw").removeAttribute("src");
-    $("hint").textContent=""; $("done").style.display="block"; return; }
+    $("hint").textContent=""; $("boxbar").replaceChildren(); $("done").style.display="block"; return; }
   $("done").style.display="none";
+  renderBoxes(it);
   $("pic").src=imgUrl(idx,"overlay"); $("picRaw").src=imgUrl(idx,"raw");
   $("hint").textContent=it.pid+" · "+short(it.name)+(it.score!=null?" · score="+it.score:"")+
     (verdicts[it.id]?` · 当前判定：${verdicts[it.id]}`:"");
@@ -421,8 +490,9 @@ async function finish(){
 }
 function csv(){
   api("/api/items").then(d=>{
-    const rows=[["pid","name","score","verdict","image"]].concat(
-      d.items.map(it=>[it.pid,it.name,it.score??"",it.verdict??"",it.image]));
+    const rows=[["pid","name","score","verdict","rejected_boxes","image"]].concat(
+      d.items.map(it=>[it.pid,it.name,it.score??"",it.verdict??"",
+        (rejected[it.id]||it.rejected_boxes||[]).join(";"),it.image]));
     const text=rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(",")).join("\n");
     const a=document.createElement("a");
     a.href=URL.createObjectURL(new Blob(["\ufeff"+text],{type:"text/csv;charset=utf-8"}));
@@ -432,8 +502,11 @@ function csv(){
 async function boot(){
   applyMode();
   const d=await api("/api/items");
-  items=d.items; verdicts={};
-  items.forEach(it=>{if(it.verdict)verdicts[it.id]=it.verdict});
+  items=d.items; verdicts={}; rejected={};
+  items.forEach(it=>{
+    if(it.verdict)verdicts[it.id]=it.verdict;
+    if(it.rejected_boxes&&it.rejected_boxes.length)rejected[it.id]=it.rejected_boxes;
+  });
   if(!items.length){$("meta").textContent="没有候选。";return;}
   const i=firstPending(0);
   if(i<0){idx=items.length;fill();$("done").style.display="block";finish();}
@@ -532,6 +605,7 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768):
                         path = ensure_raw(it, cache_root)
                     else:
                         it["shapes"] = item_shapes(it)
+                        it["rejected"] = rejected_of(load_verdicts(verdicts_path), it["id"])
                         path = ensure_overlay(it, cache_root)
                     self.send_body(200, Path(path).read_bytes(), "image/jpeg")
                 else:
@@ -552,16 +626,31 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768):
                 items = collect_items(report_root)
                 ids = {it["id"] for it in items}
                 verdicts = load_verdicts(verdicts_path)
-                if u.path == "/api/verdict":
+                if u.path == "/api/toggle-box":
+                    cid = payload.get("id")
+                    idx = payload.get("index")
+                    if not isinstance(idx, int) or isinstance(idx, bool):
+                        raise ValueError("index 必须是整数候选序号")
+                    ent = next((x for x in items if x["id"] == cid), None)
+                    if ent is None:
+                        raise ValueError("id 不在本批候选中")
+                    if not 0 <= idx < len(ent.get("candidates", [])):
+                        raise ValueError("候选序号越界")
+                    rejected = toggle_rejected(verdicts, cid, idx)
+                    _write_json_atomic(verdicts_path, verdicts)
+                    self.json(200, {"id": cid, "index": idx, "rejected_boxes": rejected})
+                elif u.path == "/api/verdict":
                     cid = payload.get("id")
                     v = payload.get("verdict")
                     if v not in VERDICTS:
                         raise ValueError("verdict 只允许 usable/unusable")
                     if cid not in ids:
                         raise ValueError("id 不在本批候选中（只接受 /api/items 里的 id）")
-                    verdicts[cid] = {"verdict": v,
-                                     "at": datetime.now().isoformat(timespec="seconds"),
-                                     "reviewer": payload.get("reviewer") or "本机"}
+                    rec = verdicts.get(cid) if isinstance(verdicts.get(cid), dict) else {}
+                    rec.update({"verdict": v,
+                                "at": datetime.now().isoformat(timespec="seconds"),
+                                "reviewer": payload.get("reviewer") or "本机"})
+                    verdicts[cid] = rec   # 保留先前的 rejected_boxes
                     _write_json_atomic(verdicts_path, verdicts)
                     s = compute_stats(items, verdicts)
                     self.json(200, {"n_usable": s["n_usable"], "n_unusable": s["n_unusable"],

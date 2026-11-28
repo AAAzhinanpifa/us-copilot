@@ -99,7 +99,8 @@ class TestCollect(_Case):
     def test_public_item_shape(self):
         items = gallery.collect_items(self.reports)
         pub = gallery._public_item(items[0], {})
-        self.assertEqual(set(pub), {"id", "image", "pid", "name", "score", "verdict"})
+        self.assertEqual(set(pub), {"id", "image", "pid", "name", "score", "verdict",
+                                    "n_boxes", "rejected_boxes"})
         self.assertIsNone(pub["verdict"])
 
     def _set_hint(self, image: Path, bright_frac: float):
@@ -263,7 +264,7 @@ class TestAPI(_Case):
         st, raw, _ = self.call("/image?id=0&mode=raw")
         self.assertEqual(st, 200)
         self.assertNotEqual(overlay, raw)
-        out = self.cache / "P101" / f"{self.img_a.stem}.jpg"
+        out = self.cache / "P101" / f"{self.img_a.stem}_rall.jpg"
         self.assertTrue(out.is_file())
         annotated = cv2.imdecode(np.frombuffer(overlay, "uint8"), cv2.IMREAD_COLOR)
         clean = cv2.imdecode(np.frombuffer(raw, "uint8"), cv2.IMREAD_COLOR)
@@ -357,6 +358,104 @@ class TestAPI(_Case):
         self.assertIn("并排", text)
         self.assertIn("橙色=机器候选框", text)
         self.assertEqual(self.call("/api/nope")[0], 404)
+
+
+class TestRejectBox(_Case):
+    """一图多框：人工取消其中非病灶框，只在判定库留痕，不删患者 JSON。"""
+
+    def setUp(self):
+        super().setUp()
+        self.server, url = gallery.make_server(self.reports, self.verdicts, self.cache, 0)
+        self.base, _, q = url.partition("/?")
+        self.token = q.split("=", 1)[1]
+        self.port = self.server.server_port
+        self.t = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.t.start()
+        self.items = gallery.collect_items(self.reports)
+        self.img_a_id = str(self.img_a.resolve())
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def call(self, path, body=None, token=None, host=None):
+        sep = "&" if "?" in path else "?"
+        url = f"{self.base}{path}{sep}token={token if token is not None else self.token}"
+        headers = {"Host": host or f"127.0.0.1:{self.port}"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers.update({"Content-Type": "application/json",
+                            "X-Review-Token": token if token is not None else self.token})
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read(), resp.headers.get("Content-Type")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers.get("Content-Type")
+
+    def test_toggle_persists_and_restores(self):
+        st, body, _ = self.call("/api/toggle-box", {"id": self.img_a_id, "index": 1})
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["rejected_boxes"], [1])
+        doc = json.loads(self.verdicts.read_text(encoding="utf-8"))
+        self.assertEqual(doc[self.img_a_id]["rejected_boxes"], [1])
+        self.assertNotIn("verdict", doc[self.img_a_id])  # 框级取消不产生图级判定
+        # 再点一次恢复
+        st, body, _ = self.call("/api/toggle-box", {"id": self.img_a_id, "index": 1})
+        self.assertEqual(json.loads(body)["rejected_boxes"], [])
+
+    def test_toggle_survives_later_verdict(self):
+        self.call("/api/toggle-box", {"id": self.img_a_id, "index": 0})
+        self.call("/api/verdict", {"id": self.img_a_id, "verdict": "usable"})
+        doc = json.loads(self.verdicts.read_text(encoding="utf-8"))
+        self.assertEqual(doc[self.img_a_id]["verdict"], "usable")
+        self.assertEqual(doc[self.img_a_id]["rejected_boxes"], [0])  # 不被 verdict 覆盖
+
+    def test_items_expose_boxes_and_rejected(self):
+        self.call("/api/toggle-box", {"id": self.img_a_id, "index": 0})
+        st, body, _ = self.call("/api/items")
+        items = json.loads(body)["items"]
+        a = next(it for it in items if it["id"] == self.img_a_id)
+        self.assertEqual(a["n_boxes"], 2)
+        self.assertEqual(a["rejected_boxes"], [0])
+
+    def test_overlay_reflects_rejection(self):
+        # 取消前：两框两轮廓都画；取消 index=1：只剩框0/轮廓0
+        before = self.cache / "P101" / "20250106150000001_rall.jpg"
+        st, body, _ = self.call("/image?id=0&mode=overlay")
+        self.assertEqual(st, 200)
+        self.assertTrue(before.exists())
+        self.call("/api/toggle-box", {"id": self.img_a_id, "index": 1})
+        st, body2, _ = self.call("/image?id=0&mode=overlay")
+        self.assertEqual(st, 200)
+        after = self.cache / "P101" / "20250106150000001_r1.jpg"
+        self.assertTrue(after.exists())
+        self.assertNotEqual(before.read_bytes(), body2)  # 缓存签名变了、图也不同
+
+    def test_reject_validation(self):
+        self.assertEqual(self.call("/api/toggle-box",
+                                   {"id": self.img_a_id, "index": 99})[0], 400)
+        self.assertEqual(self.call("/api/toggle-box",
+                                   {"id": self.img_a_id, "index": "x"})[0], 400)
+        self.assertEqual(self.call("/api/toggle-box",
+                                   {"id": "not-exist", "index": 0})[0], 400)
+        self.assertEqual(self.call("/api/toggle-box",
+                                   {"id": self.img_a_id, "index": 0}, token="bad")[0], 403)
+
+    def test_page_has_box_controls_and_csv_column(self):
+        text = self.call("/")[1].decode("utf-8")
+        self.assertIn("boxbar", text)
+        self.assertIn("toggle-box", text)
+        self.assertIn("rejected_boxes", text)
+
+    def test_rejected_does_not_change_stats(self):
+        s0 = json.loads(self.call("/api/stats")[1])
+        self.call("/api/toggle-box", {"id": self.img_a_id, "index": 0})
+        s1 = json.loads(self.call("/api/stats")[1])
+        self.assertEqual(s0["n_judged"], s1["n_judged"])
+        self.assertEqual(s0["usable_rate"], s1["usable_rate"])
 
 
 if __name__ == "__main__":
