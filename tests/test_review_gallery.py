@@ -265,7 +265,7 @@ class TestAPI(_Case):
         st, raw, _ = self.call("/image?id=0&mode=raw")
         self.assertEqual(st, 200)
         self.assertNotEqual(overlay, raw)
-        out = self.cache / "P101" / f"{self.img_a.stem}_v3_rall.jpg"
+        out = self.cache / "P101" / f"{self.img_a.stem}_v4_rall.jpg"
         self.assertTrue(out.is_file())
         annotated = cv2.imdecode(np.frombuffer(overlay, "uint8"), cv2.IMREAD_COLOR)
         clean = cv2.imdecode(np.frombuffer(raw, "uint8"), cv2.IMREAD_COLOR)
@@ -424,14 +424,14 @@ class TestRejectBox(_Case):
 
     def test_overlay_reflects_rejection(self):
         # 取消前：两框两轮廓都画；取消 index=1：只剩框0/轮廓0
-        before = self.cache / "P101" / "20250106150000001_v3_rall.jpg"
+        before = self.cache / "P101" / "20250106150000001_v4_rall.jpg"
         st, body, _ = self.call("/image?id=0&mode=overlay")
         self.assertEqual(st, 200)
         self.assertTrue(before.exists())
         self.call("/api/toggle-box", {"id": self.img_a_id, "index": 1})
         st, body2, _ = self.call("/image?id=0&mode=overlay")
         self.assertEqual(st, 200)
-        after = self.cache / "P101" / "20250106150000001_v3_r1.jpg"
+        after = self.cache / "P101" / "20250106150000001_v4_r1.jpg"
         self.assertTrue(after.exists())
         self.assertNotEqual(before.read_bytes(), body2)  # 缓存签名变了、图也不同
 

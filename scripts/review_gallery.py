@@ -27,6 +27,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from us_copilot_core import labelme_io  # noqa: E402
+from us_copilot_core import review_shapes  # noqa: E402
 
 DEFAULT_REPORT_ROOT = ROOT / "data" / "_qc" / "trial_15_v3"
 DEFAULT_VERDICTS = ROOT / "data" / "_qc" / "review_verdicts.json"
@@ -190,7 +191,7 @@ def _json_mtime(it: dict) -> float:
 def overlay_path(it: dict, cache_root) -> Path:
     # 版本戳随 rejected 签名变化：取消/恢复某个框后缓存立即失效重画。
     sig = "-".join(str(i) for i in it.get("rejected", [])) or "all"
-    return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}_v3_r{sig}.jpg"
+    return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}_v4_r{sig}.jpg"
 
 
 def raw_path(it: dict, cache_root) -> Path:
@@ -256,14 +257,18 @@ def ensure_overlay(it: dict, cache_root) -> Path:
         x1, y1, x2, y2 = (int(round(float(v))) for v in box)
         cv2.rectangle(lines, (x1, y1), (x2, y2), BOX_COLOR, 2)
     shapes = it["shapes"] if "shapes" in it else item_shapes(it)
-    # 候选与 shape 一一对应（同图多病灶合并时按 lesions 顺序写），按序号跳过。
-    for si, s in enumerate(shapes):
-        if si in rejected:
-            continue
+    # 候选与 shape 一一对应；先按 rejected 序号跳过，再做"甜甜圈"嵌套挖空。
+    # 嵌套（大轮廓套小轮廓）在掩膜层相减，避免"标注图形内还有标注"。
+    processed, nested_fixed = review_shapes.process_shapes(
+        shapes, list(rejected), (h, w))
+    for s in processed:
         pts = s.get("points") or []
         if len(pts) < 3:
             continue
         cv2.polylines(lines, [np.array(pts, np.int32)], True, POLY_COLOR, 2)
+    if nested_fixed:
+        # 在图下方提示该图做过嵌套修正（导出时落盘的是修正后的轮廓）
+        it["_nested_fixed"] = True
     # 框/轮廓按原图坐标画，再与图同比例缩放，保证位置对齐
     scale = min(1.0, MAX_SIDE / max(h, w))
     if scale < 1.0:
