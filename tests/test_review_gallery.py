@@ -641,6 +641,18 @@ class TestEditor(_Case):
         self.assertEqual(s["n_redraw"], 1)
         self.assertEqual(s["n_accept"], 1)     # edited 计入可用
 
+    def test_page_has_editor_ui(self):
+        text = self.call("/")[1].decode("utf-8")
+        self.assertIn('id="cvs"', text)               # 画布
+        self.assertIn('id="editbar"', text)
+        self.assertIn('id="groupfilter"', text)       # 分组筛选
+        self.assertIn('id="esave"', text)
+        self.assertIn('id="eno"', text)               # 无病灶
+        self.assertIn('id="eredraw"', text)           # 重标
+        self.assertIn("enterEdit", text)
+        self.assertIn("saveEdit", text)
+        self.assertIn("toNat", text)                  # 坐标换算函数
+
 
 if __name__ == "__main__":
     unittest.main()

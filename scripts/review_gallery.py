@@ -452,6 +452,13 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 #wrap[data-mode="raw"] figure:last-child,#wrap[data-mode="overlay"] figure:first-child{display:none}
 @media(max-width:900px){#wrap{flex-direction:column}}
 #legend{color:#ef9a3c}#legend b{color:#6fbf73}
+#groupbar{margin:2px 0 8px;font-size:13px}
+#editbar{display:none;margin:8px 0;padding:10px;background:#12212e;border:1px solid #2d6a9c;border-radius:8px}
+#editbar button{font-size:14px;padding:6px 14px;border-radius:6px;border:1px solid #3a4a56;background:#1b242c;color:#dbe6ee;cursor:pointer;margin-right:6px}
+#editbar button.warn{background:#8a3a34}#editbar button.go{background:#1e8e4a}
+#editStage{position:relative;display:none;background:#000;border-radius:10px;margin-top:8px}
+#editStage canvas{display:block;max-width:100%;margin:auto;cursor:crosshair}
+#edittip{color:#8fd3ff;font-size:13px;margin:6px 0}
 #boxbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;min-height:34px}
 #boxbar button{font-size:13px;padding:6px 12px;border-radius:8px;border:1px solid #3a4a56;
   background:#1b242c;color:#dbe6ee;cursor:pointer}
@@ -467,12 +474,17 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 .small{color:#93a5b3;font-size:13px}
 kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </style></head><body>
-<header>逐张三分类审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>S</kbd> 不确定 / <kbd>←</kbd> 上一张 / <kbd>U</kbd> 撤销 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 ·
-橙色=机器候选框 绿色=草稿轮廓 · 大图点击不判定 · 真实影像只在本机，不上传
+<header>成型标注审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>S</kbd> 不确定 / <kbd>E</kbd> 编辑标注 / <kbd>←</kbd> 上一张 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 ·
+编辑内：<kbd>N</kbd>无病灶 <kbd>R</kbd>重标 <kbd>Enter</kbd>保存 <kbd>Esc</kbd>取消 · 真实影像只在本机，不上传
 <span id="excludednote" class="small"></span></header>
 <div id="bar"><div id="fill"></div></div>
 <main>
 <div id="meta">加载中…</div>
+<div id="groupbar">分组：<select id="groupfilter">
+  <option value="all">全部</option>
+  <option value="untwin">无孪生</option>
+  <option value="twin">有孪生</option>
+</select> <span class="small" id="groupinfo"></span></div>
 <div id="modebar">显示：<select id="mode">
   <option value="split">并排（原图 / 机器草稿）</option>
   <option value="raw">只看原图</option>
@@ -482,6 +494,17 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
   <figure><img id="picRaw" class="pic" alt="原图（无线）"><figcaption>原图（无线）</figcaption></figure>
   <figure><img id="pic" class="pic" alt="机器草稿"><figcaption>机器草稿（半透明叠加）</figcaption></figure>
 </div>
+<div id="editbar">
+  <b>编辑标注</b>（点顶点拖动微调；新画=连续点击描点，双击/Enter闭合）<br>
+  <button id="edraw" class="go">新画多边形</button>
+  <button id="eclear">清空轮廓</button>
+  <button id="eno" class="warn">无病灶 (N)</button>
+  <button id="eredraw" class="warn">清除重标 (R)</button>
+  <button id="esave" class="go">保存 (Enter)</button>
+  <button id="ecancel">取消 (Esc)</button>
+  <span id="edittip"></span>
+</div>
+<div id="editStage"><canvas id="cvs"></canvas></div>
 <div id="boxbar"></div>
 <div id="btns">
   <button id="ok">可用 (A)</button>
@@ -490,6 +513,7 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </div>
 <div id="sub">
   <button id="prev">上一张 (←)</button>
+  <button id="editbtn" style="background:#2d6a9c;color:#fff">编辑标注 (E)</button>
   <button id="undo">撤销 (U)</button>
   <button id="csv">导出 CSV</button>
   <button id="finishbtn" style="display:none;background:#2d6a9c;color:#fff">完成修改</button>
@@ -627,6 +651,24 @@ function csv(){
     a.download="review_verdicts.csv";a.click();URL.revokeObjectURL(a.href);
   }).catch(e=>$("msg").textContent=e.message);
 }
+let groupFilter=localStorage.getItem("rg_group")||"all";
+function applyGroup(){
+  groupFilter=$("groupfilter").value;
+  localStorage.setItem("rg_group",groupFilter);
+  const n=items.filter(it=>groupFilter==="all"||it.group===groupFilter).length;
+  $("groupinfo").textContent=`当前组 ${n} 张`;
+  // 跳到该组第一张未判图
+  const i=firstPending(0);
+  if(i>=0)show(i);
+}
+$("groupfilter").onchange=applyGroup;
+function inGroup(it){return groupFilter==="all"||it.group===groupFilter;}
+// firstPending 只在组内找
+const _origFirstPending=firstPending;
+function firstPending(from=0){
+  for(let i=from;i<items.length;i++)if(inGroup(items[i])&&!verdicts[items[i].id])return i;
+  return -1;
+}
 async function boot(){
   applyMode();
   const d=await api("/api/items");
@@ -636,6 +678,9 @@ async function boot(){
     if(it.rejected_boxes&&it.rejected_boxes.length)rejected[it.id]=it.rejected_boxes;
   });
   if(!items.length){$("meta").textContent="没有候选。";return;}
+  $("groupfilter").value=groupFilter;
+  const n=items.filter(it=>groupFilter==="all"||it.group===groupFilter).length;
+  $("groupinfo").textContent=`当前组 ${n} 张`;
   const i=firstPending(0);
   if(i<0){idx=items.length;fill();$("done").style.display="block";finish();}
   else show(i);
@@ -664,9 +709,114 @@ $("prev").onclick=()=>{
 };
 $("undo").onclick=undo;
 $("csv").onclick=csv;
+// ---------------- 画布编辑器 ----------------
+let editMode=false, polys=[], curPoly=null, drawMode=false, dragPt=null, natW=0, natH=0, bgImg=null;
+function leaveEdit(){ editMode=false; $("editbar").style.display="none"; $("editStage").style.display="none";
+  $("wrap").style.display="flex"; polys=[]; curPoly=null; drawMode=false; }
+async function enterEdit(){
+  const it=cur(); if(!it)return;
+  editMode=true; drawMode=false; curPoly=null;
+  $("editbar").style.display="block"; $("wrap").style.display="none";
+  $("editStage").style.display="block";
+  const d=await api("/api/shapes?id="+idx);
+  natW=d.width; natH=d.height;
+  polys=d.shapes.map(s=>({label:s.label||"mass",points:s.points.map(p=>[p[0],p[1]])}));
+  bgImg=new Image(); bgImg.src=imgUrl(idx,"raw");
+  bgImg.onload=()=>{ resizeCanvas(); draw(); };
+  $("edittip").textContent=`原图 ${natW}×${natH} · ${polys.length} 个轮廓`;
+}
+function resizeCanvas(){
+  const c=$("cvs");
+  const maxw=$("editStage").clientWidth||800;
+  const scale=Math.min(1, maxw/natW, (window.innerHeight-360)/natH);
+  c.width=Math.round(natW*scale); c.height=Math.round(natH*scale);
+  c._scale=scale;
+}
+function toNat(x,y){const c=$("cvs"),r=c.getBoundingClientRect();
+  return [(x-r.left)/c._scale,(y-r.top)/c._scale];}
+function draw(){
+  const c=$("cvs"),g=c.getContext("2d");
+  g.clearRect(0,0,c.width,c.height);
+  if(bgImg&&bgImg.complete)g.drawImage(bgImg,0,0,c.width,c.height);
+  const sc=c._scale;
+  polys.forEach((p,i)=>{
+    if(p.points.length<2)return;
+    g.beginPath();
+    p.points.forEach((pt,j)=>{const x=pt[0]*sc,y=pt[1]*sc; j?g.lineTo(x,y):g.moveTo(x,y);});
+    g.closePath(); g.strokeStyle="#7CFC00"; g.lineWidth=2; g.stroke();
+    g.fillStyle="rgba(124,252,0,0.12)"; g.fill();
+    p.points.forEach(pt=>{g.beginPath();g.arc(pt[0]*sc,pt[1]*sc,4,0,7);g.fillStyle="#fff";g.fill();g.strokeStyle="#0a0";g.stroke();});
+  });
+  if(curPoly&&curPoly.points.length){
+    g.beginPath();
+    curPoly.points.forEach((pt,j)=>{const x=pt[0]*sc,y=pt[1]*sc; j?g.lineTo(x,y):g.moveTo(x,y);});
+    g.strokeStyle="#ff8c00"; g.lineWidth=2; g.stroke();
+    curPoly.points.forEach(pt=>{g.beginPath();g.arc(pt[0]*sc,pt[1]*sc,4,0,7);g.fillStyle="#ff8c00";g.fill();});
+  }
+}
+function hitVertex(x,y){
+  const c=$("cvs"),sc=c._scale,r=c.getBoundingClientRect();
+  const nx=(x-r.left)/sc,ny=(y-r.top)/sc;
+  for(let i=0;i<polys.length;i++)for(let j=0;j<polys[i].points.length;j++){
+    const pt=polys[i].points[j];
+    if(Math.hypot(pt[0]-nx,pt[1]-ny)<8/sc)return{poly:i,pt:j};
+  }
+  return null;
+}
+$("cvs").addEventListener("mousedown",e=>{
+  if(!editMode)return;
+  if(drawMode){ // 新画描点
+    const[x,y]=toNat(e.clientX,e.clientY);
+    if(!curPoly)curPoly={label:"mass",points:[]};
+    curPoly.points.push([x,y]); draw();
+  }else{
+    const hit=hitVertex(e.clientX,e.clientY);
+    if(hit)dragPt=hit;
+  }
+});
+$("cvs").addEventListener("mousemove",e=>{
+  if(dragPt){const[x,y]=toNat(e.clientX,e.clientY);
+    polys[dragPt.poly].points[dragPt.pt]=[x,y];draw();}
+});
+window.addEventListener("mouseup",()=>{dragPt=null;});
+$("cvs").addEventListener("dblclick",e=>{if(drawMode)finishPoly();});
+function finishPoly(){
+  if(curPoly&&curPoly.points.length>=3){polys.push(curPoly);}
+  curPoly=null; drawMode=false; draw();
+  $("edittip").textContent=`已 ${polys.length} 个轮廓 · 可继续新画或拖点微调`;
+}
+$("edraw").onclick=()=>{drawMode=true;curPoly=null;$("edittip").textContent="点击描点，双击/Enter闭合";};
+$("eclear").onclick=()=>{polys=[];curPoly=null;draw();$("edittip").textContent="已清空（未保存）";};
+$("ecancel").onclick=()=>{leaveEdit();show(idx);};
+$("esave").onclick=()=>saveEdit();
+$("eno").onclick=()=>{polys=[];curPoly=null;saveEdit("no_lesion");};
+$("eredraw").onclick=()=>{polys=[];curPoly=null;drawMode=true;draw();$("edittip").textContent="已清除，请重新描点";};
+async function saveEdit(forceVerdict){
+  const it=cur(); if(!it)return;
+  const shapes=polys.filter(p=>p.points.length>=3).map(p=>({label:p.label,points:p.points}));
+  const verdict=forceVerdict||(shapes.length?"edited":"no_lesion");
+  try{
+    await api("/api/save",{id:it.id,shapes,verdict});
+    verdicts[it.id]=verdict;
+    $("msg").textContent=`已保存（${verdict}）`;
+    leaveEdit(); showNextFrom(idx);
+  }catch(e){$("msg").textContent="保存失败："+e.message;}
+}
+$("editbtn").onclick=enterEdit;
 document.addEventListener("keydown",e=>{
   if(e.target&&/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
   const k=e.key;
+  if(editMode){
+    if(k==="Enter"){e.preventDefault(); if(drawMode)finishPoly(); else saveEdit();}
+    else if(k==="Escape"){e.preventDefault();leaveEdit();show(idx);}
+    else if(k==="n"||k==="N"){e.preventDefault();$("eno").onclick();}
+    else if(k==="r"||k==="R"){e.preventDefault();$("eredraw").onclick();}
+    else if(k==="Delete"||k==="Backspace"){ // 删除最后一个多边形
+      if(polys.length){polys.pop();draw();}
+    }
+    return;
+  }
+  if(k==="e"||k==="E"){e.preventDefault();enterEdit();return;}
   if(k==="a"||k==="A"){e.preventDefault();judge("usable");}
   else if(k==="s"||k==="S"){e.preventDefault();judge("unsure");}
   else if(k==="d"||k==="D"){e.preventDefault();judge("unusable");}
