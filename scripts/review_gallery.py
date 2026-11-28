@@ -475,7 +475,7 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 .small{color:#93a5b3;font-size:13px}
 kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </style></head><body>
-<header>成型标注审查 · <kbd>A</kbd>/<kbd>Enter</kbd> 可用（改过就保存） / <kbd>N</kbd> 无病灶删除 / <kbd>R</kbd> 抛弃机器标注重标 / <kbd>S</kbd> 不确定 / <kbd>D</kbd> 不可用 / <kbd>←</kbd> 上一张 / <kbd>Del</kbd> 删除选中轮廓 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 · 顶点直接拖动 · 真实影像只在本机，不上传
+<header>成型标注审查 · <kbd>A</kbd>/<kbd>Enter</kbd> 可用（改过就保存） / <kbd>N</kbd> 无病灶删除 / <kbd>R</kbd> 抛弃机器标注重标 / <kbd>S</kbd> 不确定 / <kbd>D</kbd> 不可用 / <kbd>←</kbd><kbd>→</kbd> 翻页 / <kbd>Del</kbd> 删除选中轮廓 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 · 顶点直接拖动 · 真实影像只在本机，不上传
 <span id="excludednote" class="small"></span></header>
 <div id="bar"><div id="fill"></div></div>
 <main>
@@ -484,7 +484,16 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
   <option value="all">全部</option>
   <option value="untwin">无孪生</option>
   <option value="twin">有孪生</option>
-</select> <span class="small" id="groupinfo"></span></div>
+</select> · 判定：<select id="vfilter">
+  <option value="all">全部</option>
+  <option value="pending">未判定</option>
+  <option value="unusable">不可用</option>
+  <option value="no_lesion">无病灶</option>
+  <option value="usable">可用（机器原样）</option>
+  <option value="edited">已微调</option>
+  <option value="unsure">不确定</option>
+</select> <span class="small" id="groupinfo"></span><br>
+<span class="small">例：选「不可用」可回到之前判不可用的图，逐张分成本来无病灶（N）还是标得太差（R 重标）。</span></div>
 <div id="modebar">显示：<select id="mode">
   <option value="split">并排（原图 / 成型标注）</option>
   <option value="overlay">只看标注</option>
@@ -510,6 +519,8 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 <div id="boxbar"></div>
 <div id="sub">
   <button id="prev">上一张 (←)</button>
+  <button id="next">下一张 (→)</button>
+  <button id="statsbtn">查看统计</button>
   <button id="undo">撤销上一条判定 (U)</button>
   <button id="csv">导出 CSV</button>
   <button id="finishbtn" style="display:none;background:#2d6a9c;color:#fff">完成修改</button>
@@ -517,8 +528,8 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </div>
 <div id="msg"></div>
 <div id="done"><h2>全部审完</h2><div id="donebody" class="small"></div>
-  <div style="margin-top:14px"><button id="back" style="font-size:16px;padding:10px 18px;border-radius:8px;border:0;background:#2d6a9c;color:#fff;cursor:pointer">返回修改最后几张</button>
-  <span class="small">　或按 <kbd>←</kbd> 回上一张改</span></div>
+  <div style="margin-top:14px"><button id="back" style="font-size:16px;padding:10px 18px;border-radius:8px;border:0;background:#2d6a9c;color:#fff;cursor:pointer">返回修改标注</button>
+  <span class="small">　或按 <kbd>←</kbd><kbd>→</kbd> 翻页</span></div>
 </div>
 </main>
 <script>
@@ -542,12 +553,11 @@ async function api(path,body){
 }
 const short=n=>n||"";
 function pending(){return items.filter(it=>!verdicts[it.id]);}
-function firstPending(from=0){for(let i=from;i<items.length;i++)if(!verdicts[items[i].id])return i;return -1;}
 function cur(){return items[idx]||null;}
 function fill(){
-  const judged=items.filter(it=>verdicts[it.id]).length;
-  $("fill").style.width=(items.length?100*judged/items.length:0)+"%";
-  $("meta").textContent=`第 ${Math.min(idx+1,items.length)}/${items.length} 张 · 已判 ${judged} · 待判 ${items.length-judged}`;
+  const grp=items.filter(inGroup), judged=grp.filter(it=>verdicts[it.id]).length;
+  $("fill").style.width=(grp.length?100*judged/grp.length:0)+"%";
+  $("meta").textContent=`第 ${Math.min(idx+1,items.length)}/${items.length} 张 · 本组 ${grp.length} 张 · 已判 ${judged} · 待判 ${grp.length-judged}`;
 }
 function renderBoxes(it){
   const bar=$("boxbar"); bar.replaceChildren();
@@ -730,7 +740,7 @@ async function saveAs(kind){        // kind: "accept" | "no_lesion"
     verdicts[it.id]=v; history.push({id:it.id,prev});
     dirty=false;
     $("msg").textContent="已保存："+VL[v];
-    if(revisit){show(idx);fill();} else showNextFrom(idx);
+    step();
   }catch(e){$("msg").textContent="保存失败："+e.message;}
 }
 function guardDirty(){
@@ -762,8 +772,7 @@ async function judge(v){
   const prev=verdicts[it.id]||null;
   verdicts[it.id]=v; history.push({id:it.id,prev});           // 乐观更新：连按不卡
   const at=idx;
-  if(revisit){ show(at); fill(); }        // 返工：停在当前张，方便继续用 ← 挑别的改
-  else showNextFrom(at);
+  step();
   try{
     await api("/api/verdict",{id:it.id,verdict:v});
     $("msg").textContent="";
@@ -814,22 +823,48 @@ function csv(){
   }).catch(e=>$("msg").textContent=e.message);
 }
 let groupFilter=localStorage.getItem("rg_group")||"all";
-function applyGroup(){
-  groupFilter=$("groupfilter").value;
-  localStorage.setItem("rg_group",groupFilter);
-  const n=items.filter(it=>groupFilter==="all"||it.group===groupFilter).length;
-  $("groupinfo").textContent=`当前组 ${n} 张`;
-  // 跳到该组第一张未判图
-  const i=firstPending(0);
-  if(i>=0)show(i);
-}
-$("groupfilter").onchange=applyGroup;
+let vfilter=localStorage.getItem("rg_vfilter")||"all";   // 判定筛选：all/pending/具体判定值
 function inGroup(it){return groupFilter==="all"||it.group===groupFilter;}
-// firstPending 只在组内找
+// 范围 = 分组 ∩ 判定筛选
+function inScope(it){
+  if(!inGroup(it))return false;
+  if(vfilter==="all")return true;
+  const v=verdicts[it.id];
+  return vfilter==="pending"?!v:v===vfilter;
+}
+function isVf(){return vfilter!=="all"&&vfilter!=="pending";}
+// firstPending / neighbor / neighborBack 都只在范围内找
 function firstPending(from=0){
-  for(let i=from;i<items.length;i++)if(inGroup(items[i])&&!verdicts[items[i].id])return i;
+  for(let i=from;i<items.length;i++)if(inScope(items[i])&&!verdicts[items[i].id])return i;
   return -1;
 }
+function neighbor(from){for(let i=Math.max(0,from);i<items.length;i++)if(inScope(items[i]))return i;return -1;}
+function neighborBack(from){for(let i=Math.min(items.length-1,from);i>=0;i--)if(inScope(items[i]))return i;return -1;}
+function scopeInfo(){$("groupinfo").textContent=`当前范围 ${items.filter(inScope).length} 张`;}
+// 保存/判定后：返工模式或按判定筛选时走到范围内下一张；平时跳到下一张未判
+function step(){
+  if(revisit||isVf()){
+    const n=neighbor(idx+1);
+    if(n>=0)show(n); else{show(idx);fill();$("msg").textContent+="（本范围已到最后一张）";}
+    return;
+  }
+  showNextFrom(idx);
+}
+function enterRevisit(msg){
+  revisit=true; $("done").style.display="none"; $("finishbtn").style.display="";
+  if(msg)$("msg").textContent=msg;
+}
+function applyFilter(){          // 分组或判定筛选变化：跳到范围内第一张未判；没有就进返工模式看第一张
+  scopeInfo();
+  const i=firstPending(0);
+  if(i>=0){show(i);return;}
+  const n=neighbor(0);
+  if(n<0){idx=items.length;show(idx);finish();$("msg").textContent="这个范围里没有图。";return;}
+  enterRevisit("这个范围里没有未判定的图：现在是返工模式，←/→ 翻页，可直接改标注后按 Enter 保存。");
+  show(n);
+}
+$("groupfilter").onchange=()=>{groupFilter=$("groupfilter").value;localStorage.setItem("rg_group",groupFilter);applyFilter();};
+$("vfilter").onchange=()=>{vfilter=$("vfilter").value;localStorage.setItem("rg_vfilter",vfilter);applyFilter();};
 async function boot(){
   applyMode();
   const d=await api("/api/items");
@@ -840,23 +875,30 @@ async function boot(){
   });
   if(!items.length){$("meta").textContent="没有候选。";return;}
   $("groupfilter").value=groupFilter;
-  const n=items.filter(it=>groupFilter==="all"||it.group===groupFilter).length;
-  $("groupinfo").textContent=`当前组 ${n} 张`;
+  $("vfilter").value=[...$("vfilter").options].some(o=>o.value===vfilter)?vfilter:"all";
+  vfilter=$("vfilter").value;
   const i=firstPending(0);
-  if(i<0){idx=items.length;fill();$("done").style.display="block";finish();}
-  else show(i);
+  if(i>=0)show(i);
+  else if(items.length){
+    // 没有未判定的图：直接进返工模式看第一张，不停在"全部审完"页
+    enterRevisit("没有未判定的图：现在是返工模式，←/→ 翻页，可直接改标注后按 Enter 保存；点「查看统计」看汇总。");
+    const n=neighbor(0);
+    if(n>=0)show(n); else{idx=items.length;show(idx);finish();}
+  }
+  scopeInfo();
   api("/api/stats").then(s=>{$("excludednote").textContent=
     "已排除 "+s.n_excluded_bright+" 张白底图（文字报告截图，未删原图/草稿）";}).catch(()=>{});
 }
 function backToReview(){
   // 回到最后一张已判的图改判；改完继续用 ←/A/S/D 逐张修，不受"全部审完"阻挡
   if(!items.length)return;
-  revisit=true; $("done").style.display="none"; $("finishbtn").style.display="";
-  show(items.length-1);
-  $("msg").textContent="返工模式：按 ← 往前翻，可直接改标注后按 Enter 保存；改完点结束页按钮可再统计";
+  enterRevisit("返工模式：←/→ 翻页，可直接改标注后按 Enter 保存；改完点「完成修改」回到统计。");
+  const n=neighbor(0);
+  if(n>=0)show(n);
 }
 $("back").onclick=backToReview;
 $("finishbtn").onclick=()=>{revisit=false;$("finishbtn").style.display="none";idx=items.length;show(idx);finish();};
+$("statsbtn").onclick=()=>{idx=items.length;show(idx);finish();};   // 只看统计，不改 revisit；按 ← 即回到图
 $("ok").onclick=()=>saveAs("accept");
 $("eno").onclick=()=>saveAs("no_lesion");
 $("eredraw").onclick=startRedraw;
@@ -868,11 +910,15 @@ $("no").onclick=()=>judge("unusable");
 $("mode").onchange=()=>{mode=$("mode").value;applyMode();};
 $("prev").onclick=()=>{
   if(!guardDirty())return;
-  if(idx>=items.length&&items.length){       // 从结束页回退 → 自动进入返工模式
-    revisit=true;$("finishbtn").style.display="";$("done").style.display="none";
-    $("msg").textContent="返工模式：← 继续往前翻，改完点「完成修改」";
-  }
-  if(idx>0){ idx=Math.max(0,idx-1); while(idx>0&&!cur())idx--; show(idx);}
+  if(idx>=items.length&&items.length)       // 从结束页回退 → 自动进入返工模式
+    enterRevisit("返工模式：←/→ 翻页，改完点「完成修改」回到统计。");
+  const p=idx>=items.length?neighborBack(items.length-1):neighborBack(idx-1);
+  if(p>=0)show(p);
+};
+$("next").onclick=()=>{
+  if(!guardDirty())return;
+  const n=neighbor(idx+1);
+  if(n>=0)show(n); else $("msg").textContent="已是本范围最后一张。";
 };
 $("undo").onclick=undo;
 $("csv").onclick=csv;
@@ -893,6 +939,7 @@ document.addEventListener("keydown",e=>{
     if(it && (it.n_boxes||0)>(k==="1"?0:1)){e.preventDefault();toggleBox(it,Number(k)-1);}
   }
   else if(k==="ArrowLeft"){e.preventDefault();$("prev").onclick();}
+  else if(k==="ArrowRight"){e.preventDefault();$("next").onclick();}
   else if(k==="u"||k==="U"){e.preventDefault();undo();}
 });
 $("msg").textContent="";

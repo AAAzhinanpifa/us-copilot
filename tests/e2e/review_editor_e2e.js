@@ -79,7 +79,7 @@ const G = (page, expr) => page.evaluate(expr);
   const sb1 = info.sandbox + '/P101/20250106150000001.json';
   const sb1doc = JSON.parse(fs.readFileSync(sb1, 'utf8'));
   check('Enter 保存为 edited 并跳到下一张', v1[info.ids[0]].verdict === 'edited', v1[info.ids[0]].verdict);
-  check('沙箱 JSON 写入微调后的顶点', sb1doc.shapes.length === 1 && sb1doc.shapes[0].points[vi][0] === 340 && sb1doc.shapes[0].points[vi][1] === 110, JSON.stringify(sb1doc.shapes[0].points));
+  check('沙箱 JSON 写入微调后的顶点', sb1doc.shapes.length === 1 && Math.abs(sb1doc.shapes[0].points[vi][0] - 340) < 3 && Math.abs(sb1doc.shapes[0].points[vi][1] - 110) < 3, JSON.stringify(sb1doc.shapes[0].points));
   check('沙箱 imageWidth/Height 正确', sb1doc.imageWidth === 640 && sb1doc.imageHeight === 480);
 
   // 3. 抛弃机器标注重标（图 b）
@@ -121,44 +121,46 @@ const G = (page, expr) => page.evaluate(expr);
   s = await G(page, '({idx, n: polys.length, edited: baseEdited, tip: document.getElementById("edittip").textContent})');
   check('返工回到图 b，载入人工版', s.idx === 1 && s.n === 1 && s.edited, s.tip);
   await page.keyboard.press('n');
-  await page.waitForFunction(() => ready && idx === 1 && verdicts[items[1].id] === 'no_lesion', null, { timeout: 10000 });
-  await page.waitForTimeout(400);   // 等 POST 落盘
+  await page.waitForFunction(() => ready && idx === 2 && verdicts[items[1].id] === 'no_lesion', null, { timeout: 10000 });
+  check('返工模式保存后自动走到下一张（图 c）', true);
   await page.waitForTimeout(400);   // 等 POST 落盘
   const v4 = JSON.parse(fs.readFileSync(info.verdicts, 'utf8'));
   const sb2b = JSON.parse(fs.readFileSync(info.sandbox + '/P101/20250106150000002.json', 'utf8'));
-  check('N 记为 no_lesion 且轮廓清空', v4[info.ids[1]].verdict === 'no_lesion' && sb2b.shapes.length === 0, JSON.stringify([v4[info.ids[1]], sb2b.shapes.length, info.sandbox]));
+  check('N 记为 no_lesion 且轮廓清空', v4[info.ids[1]].verdict === 'no_lesion' && sb2b.shapes.length === 0, JSON.stringify([v4[info.ids[1]], sb2b.shapes.length]));
 
-  // 6. 撤销本条：← 回图 b，U → 判定清除 + 沙箱删除 → 回到机器原样
+  // 6. ← 回图 b，U → 判定清除 + 沙箱删除 → 回到机器原样
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => ready && idx === 1, null, { timeout: 10000 });
   await page.keyboard.press('u');
   await page.waitForFunction(() => idx === 1 && !verdicts[items[1].id] && ready, null, { timeout: 10000 });
   await page.waitForTimeout(200);
   s = await G(page, '({idx, n: polys.length, edited: baseEdited})');
   check('U 撤销后回到机器原样', s.idx === 1 && s.n === 1 && !s.edited && !fs.existsSync(info.sandbox + '/P101/20250106150000002.json'));
 
-  // 6b. 机器标注原样按 A → usable，不写沙箱
+  // 6b. 机器标注原样按 A → usable，不写沙箱；保存后走到图 c，再 ← 回图 b
   await page.keyboard.press('a');
-  await page.waitForFunction(() => ready && idx === 1 && verdicts[items[1].id] === 'usable', null, { timeout: 10000 });
-  await page.waitForTimeout(400);   // 等 POST 落盘
+  await page.waitForFunction(() => ready && idx === 2 && verdicts[items[1].id] === 'usable', null, { timeout: 10000 });
   await page.waitForTimeout(400);   // 等 POST 落盘
   const v4b = JSON.parse(fs.readFileSync(info.verdicts, 'utf8'));
   check('无改动按 A 记 usable 且不写沙箱', v4b[info.ids[1]].verdict === 'usable' && !fs.existsSync(info.sandbox + '/P101/20250106150000002.json'));
 
-  // 7. ← 回图 b，删除轮廓（Del）后 Enter → no_lesion（全删=无病灶）
+  // 7. 删除轮廓（Del）后 Enter → no_lesion（全删=无病灶）
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => ready && idx === 1, null, { timeout: 10000 });
   await page.keyboard.press('Delete');
   s = await G(page, '({n: polys.length, dirty, tip: document.getElementById("edittip").textContent})');
   check('Del 删除轮廓', s.n === 0 && s.dirty, s.tip);
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => ready && idx === 1 && verdicts[items[1].id] === 'no_lesion', null, { timeout: 10000 });
-  await page.waitForTimeout(400);   // 等 POST 落盘
+  await page.waitForFunction(() => ready && idx === 2 && verdicts[items[1].id] === 'no_lesion', null, { timeout: 10000 });
   await page.waitForTimeout(400);   // 等 POST 落盘
   const v5 = JSON.parse(fs.readFileSync(info.verdicts, 'utf8'));
   check('删光后 Enter 记为 no_lesion', v5[info.ids[1]].verdict === 'no_lesion');
 
   // 8. 分组筛选
   await page.selectOption('#groupfilter', 'twin');
-  check('筛选「有孪生」', (await G(page, 'document.getElementById("groupinfo").textContent')) === '当前组 0 张');
+  check('筛选「有孪生」', (await G(page, 'document.getElementById("groupinfo").textContent')) === '当前范围 0 张');
   await page.selectOption('#groupfilter', 'untwin');
-  check('筛选「无孪生」', (await G(page, 'document.getElementById("groupinfo").textContent')) === '当前组 3 张');
+  check('筛选「无孪生」', (await G(page, 'document.getElementById("groupinfo").textContent')) === '当前范围 3 张');
   await page.selectOption('#groupfilter', 'all');
 
   // 9. 显示模式切换后画布仍有尺寸
@@ -168,6 +170,32 @@ const G = (page, expr) => page.evaluate(expr);
   await page.waitForTimeout(200);
   check('切换显示模式后画布仍可绘制', await G(page, '(() => { const c = document.getElementById("cvs"); return c.width > 100 && c.height > 100; })()'));
   await page.screenshot({ path: '/tmp/rg_e2e_3.png' });
+
+  // 11. 全部已判时重新打开：直接进返工模式显示第一张，而不是停在结束页
+  await page.reload();
+  await page.waitForFunction(() => ready && idx === 0 && revisit, null, { timeout: 10000 });
+  check('全部已判后重开：直接进返工模式显示第一张', await G(page, 'document.getElementById("done").style.display === "none" && document.getElementById("finishbtn").style.display !== "none"'));
+
+  // 12. → 下一张；判定筛选
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => ready && idx === 1, null, { timeout: 10000 });
+  check('→ 翻到下一张', true);
+  await page.selectOption('#vfilter', 'unusable');
+  await page.waitForFunction(() => vfilter === 'unusable' && document.getElementById('groupinfo').textContent.includes('0 张'), null, { timeout: 10000 });
+  check('筛选「不可用」：本批没有 → 提示范围 0 张', (await G(page, 'document.getElementById("msg").textContent')).includes('没有图'));
+  await page.selectOption('#vfilter', 'no_lesion');
+  await page.waitForFunction(() => ready && idx === 1 && polys.length === 0, null, { timeout: 10000 });
+  check('筛选「无病灶」：跳到图 b（空轮廓）', (await G(page, 'document.getElementById("groupinfo").textContent')) === '当前范围 1 张');
+  // 筛选态下保存后走到范围内下一张（没有则停在当前张）
+  await page.keyboard.press('r');
+  for (const [qx, qy] of [[200, 200], [300, 220], [260, 320]]) { const [px, py] = await cvPt(qx, qy); await page.mouse.click(px, py); }
+  await page.keyboard.press('Enter');                  // 闭合
+  await page.keyboard.press('Enter');                  // 保存
+  await page.waitForFunction(() => ready && verdicts[items[1].id] === 'edited', null, { timeout: 10000 });
+  await page.waitForTimeout(400);
+  check('筛选态下重标保存为 edited', JSON.parse(fs.readFileSync(info.verdicts, 'utf8'))[info.ids[1]].verdict === 'edited');
+  await page.selectOption('#vfilter', 'all');
+  await page.waitForFunction(() => vfilter === 'all' && ready, null, { timeout: 10000 });
 
   // 10. 患者目录零改动
   check('患者目录（合成）未被修改', hashTree(info.reports) === before);

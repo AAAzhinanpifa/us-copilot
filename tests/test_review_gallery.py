@@ -653,6 +653,9 @@ class TestEditor(_Case):
         self.assertIn('id="eredraw"', text)           # 抛弃机器标注重标
         self.assertIn('id="edel"', text)              # 删除选中轮廓
         self.assertIn('id="ereset"', text)            # 撤销本图改动
+        self.assertIn('id="vfilter"', text)              # 判定筛选（回到判"不可用"的图逐张细分）
+        self.assertIn('id="next"', text)                 # → 下一张（返工用）
+        self.assertIn('id="statsbtn"', text)
         self.assertNotIn("enterEdit", text)           # 没有二级编辑模式
         self.assertNotIn("editMode", text)
         self.assertIn("saveAs", text)
