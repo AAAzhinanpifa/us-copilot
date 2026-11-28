@@ -352,13 +352,15 @@ class TestAPI(_Case):
         st, body, ctype = self.call("/")
         self.assertEqual((st, ctype), (200, "text/html; charset=utf-8"))
         text = body.decode("utf-8")
-        self.assertIn("可用 (A)", text)
+        self.assertIn("可用，下一张 (A / Enter)", text)
         self.assertIn("不可用 (D)", text)
+        self.assertIn("无病灶：删除标注 (N)", text)
+        self.assertIn("抛弃机器标注，重标 (R)", text)
         self.assertIn('id="picRaw"', text)                # 并排原图
         self.assertIn("原图（无线）", text)
         self.assertIn('id="mode"', text)                  # 显示模式开关
         self.assertIn("并排", text)
-        self.assertIn("橙色=机器候选框", text)
+        self.assertIn("绿色=成型轮廓", text)
         self.assertEqual(self.call("/api/nope")[0], 404)
 
 
@@ -642,16 +644,60 @@ class TestEditor(_Case):
         self.assertEqual(s["n_accept"], 1)     # edited 计入可用
 
     def test_page_has_editor_ui(self):
+        """主界面常驻成型标注画布：不需要先按 E 进编辑模式。"""
         text = self.call("/")[1].decode("utf-8")
         self.assertIn('id="cvs"', text)               # 画布
-        self.assertIn('id="editbar"', text)
         self.assertIn('id="groupfilter"', text)       # 分组筛选
-        self.assertIn('id="esave"', text)
+        self.assertIn('id="ok"', text)                # 可用（改过即保存）
         self.assertIn('id="eno"', text)               # 无病灶
-        self.assertIn('id="eredraw"', text)           # 重标
-        self.assertIn("enterEdit", text)
-        self.assertIn("saveEdit", text)
+        self.assertIn('id="eredraw"', text)           # 抛弃机器标注重标
+        self.assertIn('id="edel"', text)              # 删除选中轮廓
+        self.assertIn('id="ereset"', text)            # 撤销本图改动
+        self.assertNotIn("enterEdit", text)           # 没有二级编辑模式
+        self.assertNotIn("editMode", text)
+        self.assertIn("saveAs", text)
+        self.assertIn("startRedraw", text)
         self.assertIn("toNat", text)                  # 坐标换算函数
+
+    def test_shapes_endpoint_exposes_machine_version(self):
+        cid = self.items[0]["id"]
+        self.call("/api/save", {"id": cid, "shapes": [], "verdict": "no_lesion"})
+        d = json.loads(self.call("/api/shapes?id=0")[1])
+        self.assertEqual(d["shapes"], [])             # 生效版=人工（无病灶）
+        self.assertTrue(d["edited"])
+        self.assertEqual(len(d["machine"]), 1)        # 机器原版仍可拿到，用于"恢复"
+
+    def test_no_lesion_drops_contours(self):
+        """无病灶时即使前端误带了机器轮廓，也必须存成空。"""
+        cid = self.items[0]["id"]
+        self.call("/api/save", {"id": cid, "verdict": "no_lesion", "shapes": [
+            {"label": "mass", "points": [[50, 50], [200, 50], [200, 200], [50, 200]]}]})
+        sj = self.sandbox / self.items[0]["pid"] / f"{Path(self.items[0]['name']).stem}.json"
+        self.assertEqual(json.loads(sj.read_text(encoding="utf-8"))["shapes"], [])
+        rec = json.loads(self.verdicts.read_text(encoding="utf-8"))[cid]
+        self.assertEqual((rec["verdict"], rec["n_shapes"]), ("no_lesion", 0))
+
+    def test_usable_clears_stale_sandbox(self):
+        """机器原样可用：不写沙箱，并清掉之前留下的人工版。"""
+        cid = self.items[0]["id"]
+        sj = self.sandbox / self.items[0]["pid"] / f"{Path(self.items[0]['name']).stem}.json"
+        self.call("/api/save", {"id": cid, "shapes": [
+            {"label": "mass", "points": [[50, 50], [200, 50], [200, 200]]}]})
+        self.assertTrue(sj.exists())
+        st, body, _ = self.call("/api/save", {"id": cid, "shapes": [], "verdict": "usable"})
+        self.assertEqual((st, json.loads(body)["verdict"]), (200, "usable"))
+        self.assertFalse(sj.exists())
+        self.assertFalse(json.loads(self.call("/api/shapes?id=0")[1])["edited"])
+
+    def test_undo_removes_sandbox(self):
+        cid = self.items[0]["id"]
+        sj = self.sandbox / self.items[0]["pid"] / f"{Path(self.items[0]['name']).stem}.json"
+        self.call("/api/save", {"id": cid, "shapes": [
+            {"label": "mass", "points": [[50, 50], [200, 50], [200, 200]]}]})
+        self.assertEqual(self.call("/api/undo", {"id": cid})[0], 200)
+        self.assertFalse(sj.exists())
+        self.assertNotIn(cid, json.loads(self.verdicts.read_text(encoding="utf-8")))
+        self.assertEqual(self.call("/api/undo", {"id": "nope"})[0], 400)
 
 
 if __name__ == "__main__":

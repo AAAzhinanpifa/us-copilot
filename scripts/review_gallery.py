@@ -451,14 +451,11 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 #wrap .pic{max-width:100%;max-height:calc(100vh - 330px);object-fit:contain;display:block;margin:auto;cursor:default}
 #wrap[data-mode="raw"] figure:last-child,#wrap[data-mode="overlay"] figure:first-child{display:none}
 @media(max-width:900px){#wrap{flex-direction:column}}
-#legend{color:#ef9a3c}#legend b{color:#6fbf73}
+#legend{color:#93a5b3}#legend b{color:#ff9a3c}
 #groupbar{margin:2px 0 8px;font-size:13px}
-#editbar{display:none;margin:8px 0;padding:10px;background:#12212e;border:1px solid #2d6a9c;border-radius:8px}
-#editbar button{font-size:14px;padding:6px 14px;border-radius:6px;border:1px solid #3a4a56;background:#1b242c;color:#dbe6ee;cursor:pointer;margin-right:6px}
-#editbar button.warn{background:#8a3a34}#editbar button.go{background:#1e8e4a}
-#editStage{position:relative;display:none;background:#000;border-radius:10px;margin-top:8px}
-#editStage canvas{display:block;max-width:100%;margin:auto;cursor:crosshair}
-#edittip{color:#8fd3ff;font-size:13px;margin:6px 0}
+#editStage{min-height:200px}
+#editStage canvas{display:block;max-width:100%;max-height:calc(100vh - 390px);margin:auto;cursor:default;border-radius:6px}
+#edittip{color:#8fd3ff;font-size:13px;margin:8px 0 0;min-height:20px}
 #boxbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;min-height:34px}
 #boxbar button{font-size:13px;padding:6px 12px;border-radius:8px;border:1px solid #3a4a56;
   background:#1b242c;color:#dbe6ee;cursor:pointer}
@@ -466,6 +463,10 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 #btns{display:flex;gap:14px;margin-top:14px}
 #btns button{font-size:20px;padding:14px 0;border-radius:12px;border:0;cursor:pointer;flex:1;color:#fff}
 #ok{background:#1e8e4a}#no{background:#b3261e}#unsure{background:#8a6d1f}
+#eno{background:#8a6d1f}#eredraw{background:#b3261e}
+#btns2{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}
+#btns2 button{font-size:14px;padding:8px 14px;border-radius:8px;border:1px solid #3a4a56;background:#1b242c;color:#dbe6ee;cursor:pointer}
+#btns2 #unsure{background:#8a6d1f}#btns2 #no{background:#b3261e}
 #sub{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}
 #sub button,#sub a{font-size:14px;padding:8px 14px;border-radius:8px;border:1px solid #3a4a56;background:#1b242c;color:#dbe6ee;cursor:pointer;text-decoration:none}
 #msg{color:#ffcf70;font-size:13px;min-height:20px;margin-top:8px}
@@ -474,8 +475,7 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 .small{color:#93a5b3;font-size:13px}
 kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </style></head><body>
-<header>成型标注审查 · <kbd>A</kbd> 可用 / <kbd>D</kbd> 不可用 / <kbd>S</kbd> 不确定 / <kbd>E</kbd> 编辑标注 / <kbd>←</kbd> 上一张 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 ·
-编辑内：<kbd>N</kbd>无病灶 <kbd>R</kbd>重标 <kbd>Enter</kbd>保存 <kbd>Esc</kbd>取消 · 真实影像只在本机，不上传
+<header>成型标注审查 · <kbd>A</kbd>/<kbd>Enter</kbd> 可用（改过就保存） / <kbd>N</kbd> 无病灶删除 / <kbd>R</kbd> 抛弃机器标注重标 / <kbd>S</kbd> 不确定 / <kbd>D</kbd> 不可用 / <kbd>←</kbd> 上一张 / <kbd>Del</kbd> 删除选中轮廓 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 · 顶点直接拖动 · 真实影像只在本机，不上传
 <span id="excludednote" class="small"></span></header>
 <div id="bar"><div id="fill"></div></div>
 <main>
@@ -486,35 +486,31 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
   <option value="twin">有孪生</option>
 </select> <span class="small" id="groupinfo"></span></div>
 <div id="modebar">显示：<select id="mode">
-  <option value="split">并排（原图 / 机器草稿）</option>
+  <option value="split">并排（原图 / 成型标注）</option>
+  <option value="overlay">只看标注</option>
   <option value="raw">只看原图</option>
-  <option value="overlay">只看叠加</option>
-</select> <span class="small" id="legend">橙色=机器候选框 <b>绿色=草稿轮廓</b> · 大图点击不判定</span></div>
+</select> <span class="small" id="legend">绿色=成型轮廓（白点=顶点，直接拖动微调） · <b>橙色=正在描的新轮廓</b></span></div>
 <div id="wrap" data-mode="split">
   <figure><img id="picRaw" class="pic" alt="原图（无线）"><figcaption>原图（无线）</figcaption></figure>
-  <figure><img id="pic" class="pic" alt="机器草稿"><figcaption>机器草稿（半透明叠加）</figcaption></figure>
+  <figure><div id="editStage"><canvas id="cvs"></canvas></div><figcaption id="annCap">成型标注</figcaption></figure>
 </div>
-<div id="editbar">
-  <b>编辑标注</b>（点顶点拖动微调；新画=连续点击描点，双击/Enter闭合）<br>
-  <button id="edraw" class="go">新画多边形</button>
-  <button id="eclear">清空轮廓</button>
-  <button id="eno" class="warn">无病灶 (N)</button>
-  <button id="eredraw" class="warn">清除重标 (R)</button>
-  <button id="esave" class="go">保存 (Enter)</button>
-  <button id="ecancel">取消 (Esc)</button>
-  <span id="edittip"></span>
-</div>
-<div id="editStage"><canvas id="cvs"></canvas></div>
-<div id="boxbar"></div>
+<div id="edittip"></div>
 <div id="btns">
-  <button id="ok">可用 (A)</button>
+  <button id="ok">可用，下一张 (A / Enter)</button>
+  <button id="eno" class="mid">无病灶：删除标注 (N)</button>
+  <button id="eredraw" class="bad">标得太差：抛弃机器标注，重标 (R)</button>
+</div>
+<div id="btns2">
+  <button id="edraw">新画一个轮廓</button>
+  <button id="edel">删除选中轮廓 (Del)</button>
+  <button id="ereset">撤销本图的改动</button>
   <button id="unsure">不确定 (S)</button>
   <button id="no">不可用 (D)</button>
 </div>
+<div id="boxbar"></div>
 <div id="sub">
   <button id="prev">上一张 (←)</button>
-  <button id="editbtn" style="background:#2d6a9c;color:#fff">编辑标注 (E)</button>
-  <button id="undo">撤销 (U)</button>
+  <button id="undo">撤销上一条判定 (U)</button>
   <button id="csv">导出 CSV</button>
   <button id="finishbtn" style="display:none;background:#2d6a9c;color:#fff">完成修改</button>
   <span class="small" id="hint"></span>
@@ -522,19 +518,21 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 <div id="msg"></div>
 <div id="done"><h2>全部审完</h2><div id="donebody" class="small"></div>
   <div style="margin-top:14px"><button id="back" style="font-size:16px;padding:10px 18px;border-radius:8px;border:0;background:#2d6a9c;color:#fff;cursor:pointer">返回修改最后几张</button>
-  <span class="small">　或按 <kbd>←</kbd> 回上一张改判</span></div>
+  <span class="small">　或按 <kbd>←</kbd> 回上一张改</span></div>
 </div>
 </main>
 <script>
 const token=new URLSearchParams(location.search).get("token");
 const $=id=>document.getElementById(id);
-let items=[],idx=0,verdicts={},rejected={},history=[],pre=new Image(),preRaw=new Image(),t0=Date.now();
+let items=[],idx=0,verdicts={},rejected={},history=[],preRaw=new Image(),t0=Date.now();
 let revisit=false;   // 返工模式：从结束页返回修改，改判后停在当前张不自动跳
-let mode=localStorage.getItem("rg_mode")||"split";   // 只看原图 / 并排 / 只看叠加
+let mode=localStorage.getItem("rg_mode")||"split";   // 并排 / 只看原图 / 只看标注
+const VL={usable:"可用",unusable:"不可用",unsure:"不确定",no_lesion:"无病灶",redraw:"待重标",edited:"已微调"};
 function imgUrl(i,m){return "/image?token="+encodeURIComponent(token)+"&id="+i+"&mode="+m;}
 function applyMode(){
   if(!["raw","split","overlay"].includes(mode))mode="split";
   $("mode").value=mode; $("wrap").dataset.mode=mode; localStorage.setItem("rg_mode",mode);
+  requestAnimationFrame(()=>{resizeCanvas();draw();});
 }
 async function api(path,body){
   const r=await fetch(path+(path.includes("?")?"&":"?")+"token="+encodeURIComponent(token),
@@ -548,7 +546,7 @@ function firstPending(from=0){for(let i=from;i<items.length;i++)if(!verdicts[ite
 function cur(){return items[idx]||null;}
 function fill(){
   const judged=items.filter(it=>verdicts[it.id]).length;
-  $("fill").style.width=(items.length?100*judged/items.length:0)+"%"; 
+  $("fill").style.width=(items.length?100*judged/items.length:0)+"%";
   $("meta").textContent=`第 ${Math.min(idx+1,items.length)}/${items.length} 张 · 已判 ${judged} · 待判 ${items.length-judged}`;
 }
 function renderBoxes(it){
@@ -567,37 +565,200 @@ function renderBoxes(it){
   }
 }
 async function toggleBox(it,b){
+  if(dirty){$("msg").textContent="当前图有未保存的改动：先按 Enter 保存，或点「撤销本图的改动」再取消框。";return;}
   const curRej=rejected[it.id]||[];
   const next=curRej.includes(b)?curRej.filter(x=>x!==b):[...curRej,b].sort((x,y)=>x-y);
   rejected[it.id]=next; renderBoxes(it);          // 乐观更新
-  // 刷新叠加图（URL 加随机参数绕开缓存）
-  $("pic").src=imgUrl(idx,"overlay")+"&t="+Date.now();
   try{
     await api("/api/toggle-box",{id:it.id,index:b});
-    $("msg").textContent="";
+    await loadShapes(idx);
+    $("msg").textContent="已"+(next.includes(b)?"取消":"恢复")+"框"+(b+1);
   }catch(e){
     rejected[it.id]=curRej; renderBoxes(it);
-    $("pic").src=imgUrl(idx,"overlay")+"&t="+Date.now();
     $("msg").textContent="取消框失败："+e.message;
   }
 }
+// ---------------- 成型标注画布（主界面，常驻） ----------------
+// polys = 当前图全部轮廓（原图坐标）。打开即载入机器成型标注；顶点可直接拖。
+let polys=[],machine=[],boxes=[],curPoly=null,drawMode=false,dragPt=null,natW=0,natH=0,bgImg=null;
+let sel=-1,dirty=false,baseEdited=false,reqSeq=0,ready=false;   // ready=当前图标注已载入，可操作
+function toCv(x,y){const c=$("cvs"),r=c.getBoundingClientRect();
+  return [(x-r.left)*c.width/r.width,(y-r.top)*c.height/r.height];}
+function toNat(x,y){const c=$("cvs");const [cx,cy]=toCv(x,y);return [cx*natW/c.width,cy*natH/c.height];}
+function resizeCanvas(){
+  if(!natW)return;
+  const c=$("cvs"),maxw=$("editStage").clientWidth||800,maxh=Math.max(240,window.innerHeight-390);
+  const sc=Math.min(1,maxw/natW,maxh/natH);
+  c.width=Math.max(1,Math.round(natW*sc)); c.height=Math.max(1,Math.round(natH*sc));
+}
+async function loadShapes(i){
+  const my=++reqSeq;
+  const d=await api("/api/shapes?id="+i);
+  if(my!==reqSeq||i!==idx)return;
+  natW=d.width; natH=d.height; ready=true;
+  machine=(d.machine||[]).map(s=>({label:s.label||"mass",points:s.points.map(p=>[p[0],p[1]])}));
+  polys=(d.shapes||[]).map(s=>({label:s.label||"mass",points:s.points.map(p=>[p[0],p[1]])}));
+  baseEdited=!!d.edited;
+  boxes=d.boxes||[];
+  sel=-1; dirty=false; curPoly=null; drawMode=false;
+  resizeCanvas(); draw(); tip();
+}
+function tip(extra){
+  if(extra){$("edittip").textContent=extra;return;}
+  const src=baseEdited?"人工版":"机器版";
+  if(drawMode)$("edittip").textContent=`描点中：点击加顶点，双击或 Enter 闭合（已点 ${curPoly?curPoly.points.length:0} 个）`;
+  else $("edittip").textContent=`原图 ${natW}×${natH} · ${polys.length} 个轮廓（${src}${dirty?"，已改动未保存":""}）· 拖顶点微调；点轮廓内部可选中后按 Del 删除`;
+}
+function pip(x,y,pts){let inside=false;
+  for(let i=0,j=pts.length-1;i<pts.length;j=i++){
+    const [xi,yi]=pts[i],[xj,yj]=pts[j];
+    if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)inside=!inside;
+  } return inside;}
+function draw(){
+  const c=$("cvs"),g=c.getContext("2d");
+  g.clearRect(0,0,c.width,c.height);
+  if(!natW)return;
+  if(bgImg&&bgImg.complete&&bgImg.naturalWidth&&bgImg._i===idx)g.drawImage(bgImg,0,0,c.width,c.height);
+  const sx=c.width/natW,sy=c.height/natH;
+  // 一图多框：橙色细框=机器候选框，左上角编号与「框1/框2」按钮、数字键对应
+  if(boxes.length>1){
+    g.font="bold 13px sans-serif"; g.lineWidth=1.5; g.strokeStyle="rgba(255,154,60,0.9)"; g.fillStyle="#ff9a3c";
+    boxes.forEach(b=>{const [x1,y1,x2,y2]=b.box; g.strokeRect(x1*sx,y1*sy,(x2-x1)*sx,(y2-y1)*sy);
+      g.fillText(String(b.index+1),x1*sx+3,Math.max(12,y1*sy-4));});
+  }
+  const path=p=>{g.beginPath();p.points.forEach((pt,j)=>{j?g.lineTo(pt[0]*sx,pt[1]*sy):g.moveTo(pt[0]*sx,pt[1]*sy);});g.closePath();};
+  polys.forEach((p,i)=>{
+    if(p.points.length<2)return;
+    const on=i===sel;
+    path(p); g.strokeStyle=on?"#ffd54f":"#7CFC00"; g.lineWidth=on?3:2; g.stroke();
+    if(p.points.length>=3){g.fillStyle=on?"rgba(255,213,79,0.16)":"rgba(124,252,0,0.12)";g.fill();}
+    p.points.forEach(pt=>{g.beginPath();g.arc(pt[0]*sx,pt[1]*sy,4,0,7);g.fillStyle="#fff";g.fill();
+      g.strokeStyle=on?"#ffd54f":"#7CFC00";g.lineWidth=1.5;g.stroke();});
+    g.fillStyle=on?"#ffd54f":"#7CFC00"; g.font="bold 14px sans-serif";
+    g.fillText(String(i+1),p.points[0][0]*sx+7,p.points[0][1]*sy-7);
+  });
+  if(curPoly&&curPoly.points.length){
+    g.beginPath();
+    curPoly.points.forEach((pt,j)=>{j?g.lineTo(pt[0]*sx,pt[1]*sy):g.moveTo(pt[0]*sx,pt[1]*sy);});
+    g.strokeStyle="#ff9a3c"; g.lineWidth=2; g.stroke();
+    curPoly.points.forEach(pt=>{g.beginPath();g.arc(pt[0]*sx,pt[1]*sy,4,0,7);g.fillStyle="#ff9a3c";g.fill();});
+  }
+  if(!polys.length&&!curPoly){
+    g.fillStyle="rgba(255,255,255,0.85)"; g.font="16px sans-serif"; g.textAlign="center";
+    g.fillText(drawMode?"已清空：点击描点，双击或 Enter 闭合":"无轮廓",c.width/2,24); g.textAlign="left";
+  }
+  $("annCap").textContent=`成型标注 · ${polys.length+(curPoly?1:0)} 个轮廓`+(dirty?" · 未保存":"")+(baseEdited?" · 人工版":"");
+}
+function hitVertex(cx,cy){
+  const sx=c_scaleX(),sy=c_scaleY();
+  for(let i=polys.length-1;i>=0;i--)for(let j=polys[i].points.length-1;j>=0;j--){
+    const pt=polys[i].points[j];
+    if(Math.hypot(pt[0]*sx-cx,pt[1]*sy-cy)<9)return{poly:i,pt:j};
+  }
+  return null;
+}
+function c_scaleX(){return $("cvs").width/natW;} function c_scaleY(){return $("cvs").height/natH;}
+$("cvs").addEventListener("mousedown",e=>{
+  if(e.button!==0||!ready)return;
+  const [cx,cy]=toCv(e.clientX,e.clientY);
+  if(drawMode){
+    if(Date.now()-lastFinish<300)return;      // 双击闭合后的余下点击不再记点
+    const [x,y]=toNat(e.clientX,e.clientY);
+    if(!curPoly)curPoly={label:"mass",points:[]};
+    curPoly.points.push([x,y]); dirty=true; draw(); tip(); return;
+  }
+  const hit=hitVertex(cx,cy);
+  if(hit){dragPt=hit; sel=hit.poly; e.preventDefault(); draw(); return;}
+  const [x,y]=toNat(e.clientX,e.clientY);
+  sel=-1; for(let i=polys.length-1;i>=0;i--){if(polys[i].points.length>=3&&pip(x,y,polys[i].points)){sel=i;break;}}
+  draw();
+});
+$("cvs").addEventListener("mousemove",e=>{
+  const c=$("cvs");
+  if(dragPt){const [x,y]=toNat(e.clientX,e.clientY); polys[dragPt.poly].points[dragPt.pt]=[x,y]; dirty=true; draw(); return;}
+  if(!natW)return;
+  const [cx,cy]=toCv(e.clientX,e.clientY);
+  c.style.cursor=drawMode?"crosshair":(hitVertex(cx,cy)?"grab":"default");
+});
+window.addEventListener("mouseup",()=>{dragPt=null;});
+$("cvs").addEventListener("dblclick",e=>{
+  if(!drawMode||!curPoly)return;
+  // 双击会多记重合顶点，闭合前把末尾连续重合的点都去掉
+  const p=curPoly.points;
+  while(p.length>=2&&Math.hypot(p[p.length-1][0]-p[p.length-2][0],p[p.length-1][1]-p[p.length-2][1])<2)p.pop();
+  finishPoly();
+});
+let lastFinish=0;
+function finishPoly(){
+  if(curPoly&&curPoly.points.length>=3){
+    // 去掉相邻重合顶点（双击/三击会多记）
+    const pts=[]; curPoly.points.forEach(p=>{const q=pts[pts.length-1];
+      if(!q||Math.hypot(p[0]-q[0],p[1]-q[1])>=1.5)pts.push(p);});
+    if(pts.length>=3){polys.push({label:curPoly.label,points:pts});sel=polys.length-1;}
+  }
+  curPoly=null; drawMode=false; lastFinish=Date.now(); draw(); tip();
+}
+function startDraw(msg){if(!ready)return; drawMode=true;curPoly=null;draw();tip(msg||"点击描点，双击或 Enter 闭合");}
+function delSel(){
+  if(drawMode&&curPoly){curPoly=null;drawMode=false;draw();tip();return;}   // 描点中：取消正在画的
+  if(sel<0&&polys.length)sel=polys.length-1;
+  if(sel<0){tip("没有可删除的轮廓");return;}
+  polys.splice(sel,1); sel=-1; dirty=true; draw();
+  tip(polys.length?"已删除 1 个轮廓（未保存）":"已全部删除（未保存）：按 Enter 即记为无病灶");
+}
+function startRedraw(){
+  polys=[]; sel=-1; dirty=true;
+  startDraw("已抛弃机器标注：点击描点，双击或 Enter 闭合；可画多个，画完按 Enter 保存");
+}
+function resetLocal(){
+  loadShapes(idx).then(()=>$("msg").textContent="已撤销本图改动（回到"+(baseEdited?"人工版":"机器版")+"）");
+}
+async function saveAs(kind){        // kind: "accept" | "no_lesion"
+  const it=cur(); if(!it)return;
+  if(!ready){$("msg").textContent="标注载入中，稍候…";return;}
+  if(drawMode&&curPoly&&curPoly.points.length>=3)finishPoly();
+  const shapes=polys.filter(p=>p.points.length>=3).map(p=>({label:p.label,points:p.points}));
+  let v;
+  if(kind==="no_lesion"||!shapes.length)v="no_lesion";
+  else if(JSON.stringify(shapes)===JSON.stringify(machine))v="usable";   // 没改动=机器标注原样可用
+  else v="edited";
+  $("msg").textContent="保存中…";
+  try{
+    // no_lesion=无病灶：轮廓清空；usable=机器原样：不写沙箱；edited=写人工轮廓
+    await api("/api/save",{id:it.id,shapes:v==="edited"?shapes:[],verdict:v});
+    const prev=verdicts[it.id]||null;
+    verdicts[it.id]=v; history.push({id:it.id,prev});
+    dirty=false;
+    $("msg").textContent="已保存："+VL[v];
+    if(revisit){show(idx);fill();} else showNextFrom(idx);
+  }catch(e){$("msg").textContent="保存失败："+e.message;}
+}
+function guardDirty(){
+  if(!dirty)return true;
+  if(confirm("当前图有未保存的改动，确定放弃？")){dirty=false;return true;}
+  return false;
+}
+// ---------------- 翻页 / 判定 ----------------
 function show(i){
   idx=i; const it=cur();
-  if(!it){ $("pic").removeAttribute("src"); $("picRaw").removeAttribute("src");
-    $("hint").textContent=""; $("boxbar").replaceChildren(); $("done").style.display="block"; return; }
+  if(!it){ $("picRaw").removeAttribute("src"); $("hint").textContent=""; $("boxbar").replaceChildren();
+    reqSeq++; ready=false; natW=0; polys=[]; draw(); $("done").style.display="block"; return; }
   $("done").style.display="none";
   renderBoxes(it);
-  $("pic").src=imgUrl(idx,"overlay"); $("picRaw").src=imgUrl(idx,"raw");
-  const VL={usable:"可用",unusable:"不可用",unsure:"不确定"};
+  $("picRaw").src=imgUrl(idx,"raw");
+  const im=new Image(); im._i=i; im.onload=()=>{if(im._i===idx)draw();}; im.src=imgUrl(i,"raw"); bgImg=im;
   $("hint").textContent=it.pid+" · "+short(it.name)+(it.score!=null?" · score="+it.score:"")+
     (verdicts[it.id]?` · 当前判定：${VL[verdicts[it.id]]||verdicts[it.id]}`:"");
+  polys=[]; machine=[]; curPoly=null; drawMode=false; sel=-1; dirty=false; ready=false; natW=0;
+  draw(); $("edittip").textContent="载入标注…";
+  loadShapes(i).catch(e=>{$("edittip").textContent="标注载入失败："+e.message;});
   fill();
   const nxt=firstPending(i+1);
-  if(nxt>=0){ pre=new Image(); pre.src=imgUrl(nxt,"overlay");
-    preRaw=new Image(); preRaw.src=imgUrl(nxt,"raw"); }
+  if(nxt>=0){ preRaw=new Image(); preRaw.src=imgUrl(nxt,"raw"); }
 }
 async function judge(v){
   const it=cur(); if(!it||!["usable","unusable","unsure"].includes(v))return;
+  if(dirty){$("msg").textContent="当前图有未保存的改动：先按 Enter 保存，或点「撤销本图的改动」。";return;}
   const prev=verdicts[it.id]||null;
   verdicts[it.id]=v; history.push({id:it.id,prev});           // 乐观更新：连按不卡
   const at=idx;
@@ -622,7 +783,7 @@ function showNextFrom(i){
 async function undo(){
   const last=history.pop();
   if(!last){ $("msg").textContent="没有可撤销的判定。"; return; }
-  if(last.prev)verdicts[last.id]=last.prev; else delete verdicts[last.id];
+  delete verdicts[last.id];     // 撤销=这张图回到未审（机器原样），与后端 pop 记录+删沙箱一致
   try{ await api("/api/undo",{id:last.id}); }catch(e){ $("msg").textContent=e.message; }
   const i=items.findIndex(it=>it.id===last.id);
   if(i>=0)show(i);
@@ -634,8 +795,9 @@ async function finish(){
     const secs=Math.round((Date.now()-t0)/1000);
     const rate=s.usable_rate==null?"—":(100*s.usable_rate).toFixed(1)+"%";
     const ci=s.ci95_low==null?"—":`${(100*s.ci95_low).toFixed(1)}%–${(100*s.ci95_high).toFixed(1)}%`;
-    $("donebody").innerHTML=`总数 ${s.n_total} · 可用 ${s.n_usable} · 不可用 ${s.n_unusable} · 不确定 ${s.n_unsure} · `+
-      `可用率 ${rate}（95% CI ${ci}，只按明确判定算；不确定不计入分母）· 耗时 ${Math.floor(secs/60)}分${secs%60}秒`+
+    $("donebody").innerHTML=`总数 ${s.n_total} · 机器可用 ${s.n_usable} · 人工微调 ${s.n_edited} · 无病灶 ${s.n_no_lesion} · `+
+      `不可用 ${s.n_unusable} · 不确定 ${s.n_unsure} · `+
+      `可用率 ${rate}（95% CI ${ci}，=(机器可用+微调)/明确判定；不确定不计入分母）· 耗时 ${Math.floor(secs/60)}分${secs%60}秒`+
       `<br>已排除 ${s.n_excluded_bright} 张白底图（文字报告截图，未删原图/草稿）`+
       `<br>判定库：${VERDICTS_PATH}`;
   }catch(e){ $("donebody").textContent=e.message; }
@@ -664,7 +826,6 @@ function applyGroup(){
 $("groupfilter").onchange=applyGroup;
 function inGroup(it){return groupFilter==="all"||it.group===groupFilter;}
 // firstPending 只在组内找
-const _origFirstPending=firstPending;
 function firstPending(from=0){
   for(let i=from;i<items.length;i++)if(inGroup(items[i])&&!verdicts[items[i].id])return i;
   return -1;
@@ -692,132 +853,39 @@ function backToReview(){
   if(!items.length)return;
   revisit=true; $("done").style.display="none"; $("finishbtn").style.display="";
   show(items.length-1);
-  $("msg").textContent="返工模式：按 ← 往前翻，A/S/D 改判；改完点结束页按钮可再统计";
+  $("msg").textContent="返工模式：按 ← 往前翻，可直接改标注后按 Enter 保存；改完点结束页按钮可再统计";
 }
 $("back").onclick=backToReview;
 $("finishbtn").onclick=()=>{revisit=false;$("finishbtn").style.display="none";idx=items.length;show(idx);finish();};
-$("ok").onclick=()=>judge("usable");
+$("ok").onclick=()=>saveAs("accept");
+$("eno").onclick=()=>saveAs("no_lesion");
+$("eredraw").onclick=startRedraw;
+$("edraw").onclick=()=>startDraw();
+$("edel").onclick=delSel;
+$("ereset").onclick=resetLocal;
 $("unsure").onclick=()=>judge("unsure");
 $("no").onclick=()=>judge("unusable");
 $("mode").onchange=()=>{mode=$("mode").value;applyMode();};
 $("prev").onclick=()=>{
+  if(!guardDirty())return;
   if(idx>=items.length&&items.length){       // 从结束页回退 → 自动进入返工模式
     revisit=true;$("finishbtn").style.display="";$("done").style.display="none";
-    $("msg").textContent="返工模式：A/S/D 改判，← 继续往前翻，改完点「完成修改」";
+    $("msg").textContent="返工模式：← 继续往前翻，改完点「完成修改」";
   }
   if(idx>0){ idx=Math.max(0,idx-1); while(idx>0&&!cur())idx--; show(idx);}
 };
 $("undo").onclick=undo;
 $("csv").onclick=csv;
-// ---------------- 画布编辑器 ----------------
-let editMode=false, polys=[], curPoly=null, drawMode=false, dragPt=null, natW=0, natH=0, bgImg=null;
-function leaveEdit(){ editMode=false; $("editbar").style.display="none"; $("editStage").style.display="none";
-  $("wrap").style.display="flex"; polys=[]; curPoly=null; drawMode=false; }
-async function enterEdit(){
-  const it=cur(); if(!it)return;
-  editMode=true; drawMode=false; curPoly=null;
-  $("editbar").style.display="block"; $("wrap").style.display="none";
-  $("editStage").style.display="block";
-  const d=await api("/api/shapes?id="+idx);
-  natW=d.width; natH=d.height;
-  polys=d.shapes.map(s=>({label:s.label||"mass",points:s.points.map(p=>[p[0],p[1]])}));
-  bgImg=new Image(); bgImg.src=imgUrl(idx,"raw");
-  bgImg.onload=()=>{ resizeCanvas(); draw(); };
-  $("edittip").textContent=`原图 ${natW}×${natH} · ${polys.length} 个轮廓`;
-}
-function resizeCanvas(){
-  const c=$("cvs");
-  const maxw=$("editStage").clientWidth||800;
-  const scale=Math.min(1, maxw/natW, (window.innerHeight-360)/natH);
-  c.width=Math.round(natW*scale); c.height=Math.round(natH*scale);
-  c._scale=scale;
-}
-function toNat(x,y){const c=$("cvs"),r=c.getBoundingClientRect();
-  return [(x-r.left)/c._scale,(y-r.top)/c._scale];}
-function draw(){
-  const c=$("cvs"),g=c.getContext("2d");
-  g.clearRect(0,0,c.width,c.height);
-  if(bgImg&&bgImg.complete)g.drawImage(bgImg,0,0,c.width,c.height);
-  const sc=c._scale;
-  polys.forEach((p,i)=>{
-    if(p.points.length<2)return;
-    g.beginPath();
-    p.points.forEach((pt,j)=>{const x=pt[0]*sc,y=pt[1]*sc; j?g.lineTo(x,y):g.moveTo(x,y);});
-    g.closePath(); g.strokeStyle="#7CFC00"; g.lineWidth=2; g.stroke();
-    g.fillStyle="rgba(124,252,0,0.12)"; g.fill();
-    p.points.forEach(pt=>{g.beginPath();g.arc(pt[0]*sc,pt[1]*sc,4,0,7);g.fillStyle="#fff";g.fill();g.strokeStyle="#0a0";g.stroke();});
-  });
-  if(curPoly&&curPoly.points.length){
-    g.beginPath();
-    curPoly.points.forEach((pt,j)=>{const x=pt[0]*sc,y=pt[1]*sc; j?g.lineTo(x,y):g.moveTo(x,y);});
-    g.strokeStyle="#ff8c00"; g.lineWidth=2; g.stroke();
-    curPoly.points.forEach(pt=>{g.beginPath();g.arc(pt[0]*sc,pt[1]*sc,4,0,7);g.fillStyle="#ff8c00";g.fill();});
-  }
-}
-function hitVertex(x,y){
-  const c=$("cvs"),sc=c._scale,r=c.getBoundingClientRect();
-  const nx=(x-r.left)/sc,ny=(y-r.top)/sc;
-  for(let i=0;i<polys.length;i++)for(let j=0;j<polys[i].points.length;j++){
-    const pt=polys[i].points[j];
-    if(Math.hypot(pt[0]-nx,pt[1]-ny)<8/sc)return{poly:i,pt:j};
-  }
-  return null;
-}
-$("cvs").addEventListener("mousedown",e=>{
-  if(!editMode)return;
-  if(drawMode){ // 新画描点
-    const[x,y]=toNat(e.clientX,e.clientY);
-    if(!curPoly)curPoly={label:"mass",points:[]};
-    curPoly.points.push([x,y]); draw();
-  }else{
-    const hit=hitVertex(e.clientX,e.clientY);
-    if(hit)dragPt=hit;
-  }
-});
-$("cvs").addEventListener("mousemove",e=>{
-  if(dragPt){const[x,y]=toNat(e.clientX,e.clientY);
-    polys[dragPt.poly].points[dragPt.pt]=[x,y];draw();}
-});
-window.addEventListener("mouseup",()=>{dragPt=null;});
-$("cvs").addEventListener("dblclick",e=>{if(drawMode)finishPoly();});
-function finishPoly(){
-  if(curPoly&&curPoly.points.length>=3){polys.push(curPoly);}
-  curPoly=null; drawMode=false; draw();
-  $("edittip").textContent=`已 ${polys.length} 个轮廓 · 可继续新画或拖点微调`;
-}
-$("edraw").onclick=()=>{drawMode=true;curPoly=null;$("edittip").textContent="点击描点，双击/Enter闭合";};
-$("eclear").onclick=()=>{polys=[];curPoly=null;draw();$("edittip").textContent="已清空（未保存）";};
-$("ecancel").onclick=()=>{leaveEdit();show(idx);};
-$("esave").onclick=()=>saveEdit();
-$("eno").onclick=()=>{polys=[];curPoly=null;saveEdit("no_lesion");};
-$("eredraw").onclick=()=>{polys=[];curPoly=null;drawMode=true;draw();$("edittip").textContent="已清除，请重新描点";};
-async function saveEdit(forceVerdict){
-  const it=cur(); if(!it)return;
-  const shapes=polys.filter(p=>p.points.length>=3).map(p=>({label:p.label,points:p.points}));
-  const verdict=forceVerdict||(shapes.length?"edited":"no_lesion");
-  try{
-    await api("/api/save",{id:it.id,shapes,verdict});
-    verdicts[it.id]=verdict;
-    $("msg").textContent=`已保存（${verdict}）`;
-    leaveEdit(); showNextFrom(idx);
-  }catch(e){$("msg").textContent="保存失败："+e.message;}
-}
-$("editbtn").onclick=enterEdit;
+window.addEventListener("resize",()=>{resizeCanvas();draw();});
 document.addEventListener("keydown",e=>{
   if(e.target&&/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
   const k=e.key;
-  if(editMode){
-    if(k==="Enter"){e.preventDefault(); if(drawMode)finishPoly(); else saveEdit();}
-    else if(k==="Escape"){e.preventDefault();leaveEdit();show(idx);}
-    else if(k==="n"||k==="N"){e.preventDefault();$("eno").onclick();}
-    else if(k==="r"||k==="R"){e.preventDefault();$("eredraw").onclick();}
-    else if(k==="Delete"||k==="Backspace"){ // 删除最后一个多边形
-      if(polys.length){polys.pop();draw();}
-    }
-    return;
-  }
-  if(k==="e"||k==="E"){e.preventDefault();enterEdit();return;}
-  if(k==="a"||k==="A"){e.preventDefault();judge("usable");}
+  if(k==="Enter"){e.preventDefault(); if(drawMode)finishPoly(); else saveAs("accept");}
+  else if(k==="n"||k==="N"){e.preventDefault();saveAs("no_lesion");}
+  else if(k==="r"||k==="R"){e.preventDefault();startRedraw();}
+  else if(k==="Delete"||k==="Backspace"){e.preventDefault();delSel();}
+  else if(k==="Escape"){if(drawMode&&curPoly){curPoly=null;drawMode=false;draw();tip();}}
+  else if(k==="a"||k==="A"){e.preventDefault();saveAs("accept");}
   else if(k==="s"||k==="S"){e.preventDefault();judge("unsure");}
   else if(k==="d"||k==="D"){e.preventDefault();judge("unusable");}
   else if(k==="1"||k==="2"){                 // 数字键 = 取消/恢复对应编号的框
@@ -914,21 +982,25 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768, sandbo
                     if not 0 <= i < len(items):
                         raise ValueError("索引越界")
                     it = items[i]
+                    ent = it
                     verdicts = load_verdicts(verdicts_path)
+                    im = cv2.imread(str(it["image"]))
+                    h, w = (im.shape[0], im.shape[1]) if im is not None else (800, 1000)
+                    # 机器成型标注：扣掉人工取消的框 + 甜甜圈嵌套修正
+                    raw = _shapes_of(it.get("json_path"))
+                    machine, _ = review_shapes.process_shapes(
+                        raw, rejected_of(verdicts, it["id"]), (h, w))
                     sj = sandbox_json_path(it, sandbox_root)
+                    shapes = machine
                     if sj.exists():                       # 人工编辑版优先
-                        doc = _read_json(sj, {})
-                        shapes = doc.get("shapes", [])
-                        im = cv2.imread(str(it["image"]))
-                        h, w = (im.shape[0], im.shape[1]) if im is not None else (0, 0)
-                    else:
-                        im = cv2.imread(str(it["image"]))
-                        h, w = (im.shape[0], im.shape[1]) if im is not None else (800, 1000)
-                        raw = _shapes_of(it.get("json_path"))
-                        shapes, _ = review_shapes.process_shapes(
-                            raw, rejected_of(verdicts, it["id"]), (h, w))
-                    self.json(200, {"id": it["id"], "shapes": shapes,
-                                    "width": w, "height": h, "edited": sj.exists()})
+                        shapes = _read_json(sj, {}).get("shapes", [])
+                    rej = set(rejected_of(verdicts, it["id"]))
+                    boxes = [{"index": ci, "box": [float(v) for v in c["box"]]}
+                             for ci, c in enumerate(it.get("candidates", []))
+                             if ci not in rej and c.get("box") and len(c["box"]) == 4]
+                    self.json(200, {"id": it["id"], "shapes": shapes, "machine": machine,
+                                    "width": w, "height": h, "edited": sj.exists(),
+                                    "boxes": boxes})
                 else:
                     self.json(404, {"error": "没有这个页面"})
             except (KeyError, ValueError, OSError) as exc:
@@ -994,6 +1066,21 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768, sandbo
                         if len(pts) >= 3:
                             clean.append({"label": s.get("label", "mass"), "points": pts,
                                           "shape_type": "polygon", "group_id": None, "flags": {}})
+                    # usable=机器标注原样可用：清掉旧的人工沙箱版，避免陈旧编辑残留
+                    if verdict in ("usable", "no_lesion") and clean:
+                        clean = []           # 这两种判定都不带轮廓，防止误带机器轮廓入库
+                    if verdict == "usable":
+                        ent = next((x for x in items if x["id"] == cid), None)
+                        if ent is not None:
+                            sandbox_json_path(ent, sandbox_root).unlink(missing_ok=True)
+                        rec = verdicts.get(cid) if isinstance(verdicts.get(cid), dict) else {}
+                        rec.update({"verdict": verdict, "edited": False,
+                                    "at": datetime.now().isoformat(timespec="seconds"),
+                                    "reviewer": "review_editor", "n_shapes": len(shapes)})
+                        verdicts[cid] = rec
+                        _write_json_atomic(verdicts_path, verdicts)
+                        self.json(200, {"id": cid, "n_shapes": len(shapes), "verdict": verdict})
+                        return
                     save_sandbox(ent, clean, sandbox_root)
                     rec = verdicts.get(cid) if isinstance(verdicts.get(cid), dict) else {}
                     rec.update({"verdict": verdict, "edited": bool(clean),
@@ -1010,6 +1097,9 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768, sandbo
                     cid = payload.get("id")
                     if cid not in ids:
                         raise ValueError("id 不在本批候选中")
+                    ent = next((x for x in items if x["id"] == cid), None)
+                    if ent is not None:      # 连同人工沙箱版一起撤销，回到机器原样
+                        sandbox_json_path(ent, sandbox_root).unlink(missing_ok=True)
                     verdicts.pop(cid, None)
                     _write_json_atomic(verdicts_path, verdicts)
                     s = compute_stats(items, verdicts)
@@ -1040,7 +1130,8 @@ def main():
     server, url = make_server(args.report_root, args.verdicts, args.cache_root, args.port,
                               sandbox_root=args.sandbox)
     print(url, flush=True)
-    print("A 可用 / D 不可用 / ← 上一张 / U 撤销；Ctrl+C 结束。真实影像只在本机，不上传。", flush=True)
+    print("A/Enter 可用(改过即保存) / N 无病灶 / R 抛弃重标 / S 不确定 / D 不可用 / ← 上一张 / U 撤销；Ctrl+C 结束。"
+          "真实影像只在本机，不上传。", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
