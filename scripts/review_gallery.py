@@ -560,7 +560,13 @@ $("ok").onclick=()=>judge("usable");
 $("unsure").onclick=()=>judge("unsure");
 $("no").onclick=()=>judge("unusable");
 $("mode").onchange=()=>{mode=$("mode").value;applyMode();};
-$("prev").onclick=()=>{ if(idx>0){ idx=Math.max(0,idx-1); while(idx>0&&!cur())idx--; show(idx);} };
+$("prev").onclick=()=>{
+  if(idx>=items.length&&items.length){       // 从结束页回退 → 自动进入返工模式
+    revisit=true;$("finishbtn").style.display="";$("done").style.display="none";
+    $("msg").textContent="返工模式：A/S/D 改判，← 继续往前翻，改完点「完成修改」";
+  }
+  if(idx>0){ idx=Math.max(0,idx-1); while(idx>0&&!cur())idx--; show(idx);}
+};
 $("undo").onclick=undo;
 $("csv").onclick=csv;
 document.addEventListener("keydown",e=>{
