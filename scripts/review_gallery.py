@@ -190,7 +190,7 @@ def _json_mtime(it: dict) -> float:
 def overlay_path(it: dict, cache_root) -> Path:
     # 版本戳随 rejected 签名变化：取消/恢复某个框后缓存立即失效重画。
     sig = "-".join(str(i) for i in it.get("rejected", [])) or "all"
-    return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}_r{sig}.jpg"
+    return Path(cache_root) / it["pid"] / f"{Path(it['name']).stem}_v3_r{sig}.jpg"
 
 
 def raw_path(it: dict, cache_root) -> Path:
@@ -270,6 +270,24 @@ def ensure_overlay(it: dict, cache_root) -> Path:
         size = (max(1, round(w * scale)), max(1, round(h * scale)))
         original = cv2.resize(original, size, interpolation=cv2.INTER_AREA)
         lines = cv2.resize(lines, size, interpolation=cv2.INTER_NEAREST)
+    # 多框图在缩放后的图上画编号标签（和页面「框1/框2」按钮一一对应）。
+    # 标签单独画到 original 上（不参与半透明混合），保证清晰可读。
+    if len(it.get("candidates", [])) > 1:
+        for ci, c in enumerate(it.get("candidates", [])):
+            if ci in rejected:
+                continue
+            box = c.get("box")
+            if not box or len(box) != 4:
+                continue
+            x = int(round(float(box[0]) * scale))
+            y = int(round(float(box[1]) * scale))
+            label = str(ci + 1)
+            # 带黑底白字的圆角标签，位置贴框左上角
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+            tx, ty = max(0, x), max(0, y - 6)
+            cv2.rectangle(original, (tx, ty - th - 4), (tx + tw + 8, ty + 4), (0, 0, 0), -1)
+            cv2.putText(original, label, (tx + 4, ty), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.8, (255, 255, 255), 2, cv2.LINE_AA)
     covered = np.any(lines > 0, axis=2)
     blended = cv2.addWeighted(original, 1 - LINE_ALPHA, lines, LINE_ALPHA, 0)
     original[covered] = blended[covered]
