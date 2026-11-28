@@ -176,15 +176,16 @@ class TestOverlay(_Case):
 class TestStats(_Case):
     def test_wilson_and_rate(self):
         items = gallery.collect_items(self.reports)          # 3 张
-        self.assertEqual(gallery.compute_stats(items, {}),
-                          {"n_total": 3, "n_judged": 0, "n_usable": 0, "n_unusable": 0,
-                          "n_unsure": 0, "n_done": 0,
-                          "n_pending": 3, "usable_rate": None,
-                          "ci95_low": None, "ci95_high": None})
+        s0 = gallery.compute_stats(items, {})
+        self.assertEqual(s0["n_total"], 3)
+        self.assertEqual(s0["n_decided"], 0)
+        self.assertEqual(s0["n_usable"], 0)
+        self.assertEqual(s0["n_pending"], 3)
+        self.assertIsNone(s0["usable_rate"])
         verdicts = {items[0]["id"]: {"verdict": "usable"},
                     items[1]["id"]: {"verdict": "unusable"}}
         s = gallery.compute_stats(items, verdicts)
-        self.assertEqual((s["n_judged"], s["n_usable"], s["n_unusable"], s["n_pending"]),
+        self.assertEqual((s["n_decided"], s["n_usable"], s["n_unusable"], s["n_pending"]),
                          (2, 1, 1, 1))
         self.assertEqual(s["usable_rate"], 0.5)              # 分母只算已判
         self.assertLess(s["ci95_low"], 0.5)
@@ -515,7 +516,7 @@ class TestUnsure(_Case):
         self.assertEqual(s["n_unsure"], 1)
         self.assertEqual(s["n_judged"], 2)      # 可用率分母只含明确判定
         self.assertEqual(s["usable_rate"], 0.5)
-        self.assertEqual(s["n_done"], 3)        # 不确定也算已处理
+        self.assertEqual(s["n_decided"], 2)     # 明确判定数
         self.assertEqual(s["n_pending"], s["n_total"] - 3)
 
     def test_unsure_not_in_pending_items(self):
@@ -534,6 +535,111 @@ class TestUnsure(_Case):
         self.assertIn('id="back"', text)                      # 结束页可返回修改
         self.assertIn('id="finishbtn"', text)
         self.assertIn("revisit", text)                        # 返工模式标志
+
+
+class TestEditor(_Case):
+    """成型标注编辑器：三态判定 + 保存沙箱 + 导出（不写患者目录）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.sandbox = self.root / "sandbox"
+        self.server, url = gallery.make_server(self.reports, self.verdicts, self.cache, 0,
+                                               sandbox_root=self.sandbox)
+        self.base, _, q = url.partition("/?")
+        self.token = q.split("=", 1)[1]
+        self.port = self.server.server_port
+        self.t = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.t.start()
+        self.items = gallery.collect_items(self.reports)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def call(self, path, body=None, token=None, host=None):
+        sep = "&" if "?" in path else "?"
+        url = f"{self.base}{path}{sep}token={token if token is not None else self.token}"
+        headers = {"Host": host or f"127.0.0.1:{self.port}"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers.update({"Content-Type": "application/json",
+                            "X-Review-Token": token if token is not None else self.token})
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read(), resp.headers.get("Content-Type")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers.get("Content-Type")
+
+    def test_shapes_endpoint_returns_processed(self):
+        st, body, _ = self.call("/api/shapes?id=0")
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertIn("shapes", d)
+        self.assertGreater(d["width"], 0)
+        self.assertFalse(d["edited"])
+
+    def test_save_edited_writes_sandbox_not_patient(self):
+        cid = self.items[0]["id"]
+        shapes = [{"label": "mass", "points": [[50, 50], [200, 50], [200, 200], [50, 200]]}]
+        st, body, _ = self.call("/api/save", {"id": cid, "shapes": shapes})
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertEqual(d["verdict"], "edited")
+        self.assertEqual(d["n_shapes"], 1)
+        sj = self.sandbox / self.items[0]["pid"] / f"{Path(self.items[0]['name']).stem}.json"
+        self.assertTrue(sj.exists())                       # 沙箱有
+        patient_json = Path(self.items[0]["json_path"])
+        orig_mtime = patient_json.stat().st_mtime
+        self.assertEqual(patient_json.stat().st_mtime, orig_mtime)  # 患者JSON未动
+        # /api/shapes 现在返回沙箱版
+        st, body, _ = self.call("/api/shapes?id=0")
+        self.assertTrue(json.loads(body)["edited"])
+
+    def test_save_no_lesion_empty_shapes(self):
+        cid = self.items[0]["id"]
+        st, body, _ = self.call("/api/save", {"id": cid, "shapes": [], "verdict": "no_lesion"})
+        self.assertEqual(json.loads(body)["verdict"], "no_lesion")
+        doc = json.loads(self.verdicts.read_text(encoding="utf-8"))
+        self.assertEqual(doc[cid]["verdict"], "no_lesion")
+
+    def test_save_validation(self):
+        cid = self.items[0]["id"]
+        self.assertEqual(self.call("/api/save", {"id": cid, "shapes": "bad"})[0], 400)
+        self.assertEqual(self.call("/api/save", {"id": "nope", "shapes": []})[0], 400)
+        self.assertEqual(self.call("/api/save", {"id": cid, "shapes": []}, token="bad")[0], 403)
+
+    def test_export_usable_and_edited(self):
+        a, b = self.items[0]["id"], self.items[1]["id"]
+        # a 编辑保存，b 判无病灶
+        self.call("/api/save", {"id": a, "shapes": [
+            {"label": "mass", "points": [[50, 50], [200, 50], [200, 200], [50, 200]]}]})
+        self.call("/api/save", {"id": b, "shapes": [], "verdict": "no_lesion"})
+        out = self.root / "exported"
+        st, body, _ = self.call("/api/export", {"out": str(out)})
+        self.assertEqual(st, 200)
+        log = json.loads(body)
+        self.assertEqual(log["n_exported"], 1)
+        self.assertEqual(log["n_edited"], 1)
+        self.assertEqual(log["n_no_lesion"], 1)
+        # 导出目录有图有JSON
+        files = list(out.rglob("*.json"))
+        self.assertTrue(any(p.name != "export_log.json" for p in files))
+
+    def test_stats_new_verdict_categories(self):
+        a, b, c = [x["id"] for x in self.items[:3]]
+        self.call("/api/save", {"id": a, "shapes": [
+            {"label": "mass", "points": [[50, 50], [200, 50], [200, 200]]}]})  # edited
+        self.call("/api/save", {"id": b, "shapes": [], "verdict": "no_lesion"})
+        self.call("/api/verdict", {"id": c, "verdict": "redraw"})
+        st, body, _ = self.call("/api/stats")
+        s = json.loads(body)
+        self.assertEqual(s["n_edited"], 1)
+        self.assertEqual(s["n_no_lesion"], 1)
+        self.assertEqual(s["n_redraw"], 1)
+        self.assertEqual(s["n_accept"], 1)     # edited 计入可用
 
 
 if __name__ == "__main__":

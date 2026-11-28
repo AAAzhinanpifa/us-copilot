@@ -32,12 +32,13 @@ from us_copilot_core import review_shapes  # noqa: E402
 DEFAULT_REPORT_ROOT = ROOT / "data" / "_qc" / "trial_15_v3"
 DEFAULT_VERDICTS = ROOT / "data" / "_qc" / "review_verdicts.json"
 DEFAULT_CACHE_ROOT = ROOT / "data" / "_qc" / "review_cache"
-VERDICTS = ("usable", "unusable", "unsure")
+VERDICTS = ("usable", "unusable", "unsure", "no_lesion", "redraw", "edited")
 MAX_SIDE = 1400
 JPEG_QUALITY = 88
 LINE_ALPHA = 0.5             # 半透明叠加：线下的病灶仍可见
 BOX_COLOR = (30, 110, 240)      # 橙色（BGR）＝机器候选框
 POLY_COLOR = (80, 170, 40)      # 绿色（BGR）＝草稿轮廓
+DEFAULT_SANDBOX = ROOT / "data" / "_qc" / "reviewed_export"   # 人工标注沙箱，绝不写患者目录
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +198,62 @@ def toggle_rejected(verdicts: dict, image_id: str, index: int) -> list[int]:
     return sorted(cur)
 
 
+def sandbox_json_path(it: dict, sandbox_root) -> Path:
+    """该图人工标注在沙箱里的 JSON 路径（不写患者目录）。"""
+    return Path(sandbox_root) / it["pid"] / f"{Path(it['name']).stem}.json"
+
+
+def save_sandbox(it: dict, shapes: list[dict], sandbox_root) -> Path:
+    """把人工标注（轮廓顶点，原图坐标）写进沙箱 labelme JSON。"""
+    out = sandbox_json_path(it, sandbox_root)
+    im = cv2.imread(str(it["image"]))
+    h, w = (im.shape[0], im.shape[1]) if im is not None else (0, 0)
+    doc = {"version": "5.0.1", "flags": {}, "shapes": shapes,
+           "imagePath": it["name"], "imageData": None,
+           "imageHeight": h, "imageWidth": w,
+           "_source": "review_editor", "_pid": it["pid"]}
+    _write_json_atomic(out, doc)
+    return out
+
+
+def export_reviewed(report_root, verdicts_path, sandbox_root, out_dir) -> dict:
+    """导出全部 usable/edited 的图（图片+JSON）到 out_dir；edited 用沙箱版，usable 用原图扣 rejected+嵌套修正。"""
+    items = collect_items(report_root)
+    verdicts = load_verdicts(verdicts_path)
+    out_dir = Path(out_dir)
+    n_exported = n_edited = n_no_lesion = 0
+    for it in items:
+        v = verdicts.get(it["id"])
+        state = v.get("verdict") if isinstance(v, dict) else None
+        if state == "no_lesion":
+            n_no_lesion += 1
+            continue
+        if state not in ("usable", "edited"):
+            continue
+        sj = sandbox_json_path(it, sandbox_root)
+        if state == "edited" and sj.exists():
+            doc = _read_json(sj, {})
+            n_edited += 1
+        else:
+            im = cv2.imread(str(it["image"]))
+            h, w = (im.shape[0], im.shape[1]) if im is not None else (800, 1000)
+            raw = _shapes_of(it.get("json_path"))
+            shapes, _ = review_shapes.process_shapes(raw, rejected_of(verdicts, it["id"]), (h, w))
+            doc = {"version": "5.0.1", "flags": {}, "shapes": shapes,
+                   "imagePath": it["name"], "imageData": None, "imageHeight": h, "imageWidth": w}
+        d = out_dir / it["pid"]
+        if not d.exists():
+            d.mkdir(parents=True)
+        import shutil
+        shutil.copy(it["image"], d / it["name"])
+        _write_json_atomic(d / f"{Path(it['name']).stem}.json", doc)
+        n_exported += 1
+    log = {"n_exported": n_exported, "n_edited": n_edited, "n_no_lesion": n_no_lesion,
+           "out_dir": str(out_dir)}
+    _write_json_atomic(Path(out_dir) / "export_log.json", log)
+    return log
+
+
 def _public_item(it: dict, verdicts: dict) -> dict:
     v = verdicts.get(it["id"])
     return {"id": it["id"], "image": it["image"], "pid": it["pid"], "name": it["name"],
@@ -349,26 +406,30 @@ def wilson_interval(k: int, n: int, z: float = 1.96):
 def compute_stats(items: list[dict], verdicts: dict) -> dict:
     """rate 只按已判定算（分母 n_judged）；n=0 时 rate/CI 为 null。"""
     n_total = len(items)
-    n_usable = n_unusable = n_unsure = 0
+    # 新口径：成型标注→人判。usable=直接用；edited=人微调/重画后保存；no_lesion=无病灶(删)；
+    # redraw=太差已清除待重标；unusable=笼统不可用(旧值兼容)；unsure=不确定。
+    counts = {k: 0 for k in ("usable", "unusable", "unsure", "no_lesion", "redraw", "edited")}
     for it in items:
         v = verdicts.get(it["id"])
         state = v.get("verdict") if isinstance(v, dict) else None
-        if state == "usable":
-            n_usable += 1
-        elif state == "unusable":
-            n_unusable += 1
-        elif state == "unsure":
-            n_unsure += 1
-    # 可用率分母只含明确判定（usable+unusable）；不确定单独统计、不算已判定。
-    n_judged = n_usable + n_unusable
-    rate = round(n_usable / n_judged, 4) if n_judged else None
-    lo, hi = wilson_interval(n_usable, n_judged)
-    # unsure 也算"已处理过"，不再留在待审队列里。
-    return {"n_total": n_total, "n_judged": n_judged, "n_usable": n_usable,
-            "n_unusable": n_unusable, "n_unsure": n_unsure,
-            "n_done": n_judged + n_unsure,
-            "n_pending": n_total - n_judged - n_unsure,
-            "usable_rate": rate, "ci95_low": lo, "ci95_high": hi}
+        if state in counts:
+            counts[state] += 1
+    n_accept = counts["usable"] + counts["edited"]        # 可进训练集
+    n_reject = counts["unusable"] + counts["no_lesion"]   # 明确不用
+    n_pending_work = counts["redraw"] + counts["unsure"]  # 待定/待重标
+    n_decided = n_accept + n_reject
+    rate = round(n_accept / n_decided, 4) if n_decided else None
+    lo, hi = wilson_interval(n_accept, n_decided)
+    n_done = n_decided + counts["redraw"]                 # unsure 算已看过但待定
+    return {"n_total": n_total, "n_usable": counts["usable"], "n_edited": counts["edited"],
+            "n_unusable": counts["unusable"], "n_no_lesion": counts["no_lesion"],
+            "n_redraw": counts["redraw"], "n_unsure": counts["unsure"],
+            "n_accept": n_accept, "n_reject": n_reject,
+            "n_decided": n_decided, "n_done": n_done,
+            "n_pending": n_total - n_done - counts["unsure"],
+            "usable_rate": rate, "ci95_low": lo, "ci95_high": hi,
+            # 旧字段兼容
+            "n_judged": n_decided}
 
 
 # ---------------------------------------------------------------------------
@@ -625,10 +686,11 @@ boot().catch(e=>{$("msg").textContent="加载失败："+e.message});
 # HTTP 服务
 # ---------------------------------------------------------------------------
 
-def make_server(report_root, verdicts_path, cache_root, port: int = 8768):
+def make_server(report_root, verdicts_path, cache_root, port: int = 8768, sandbox_root=None):
     token = secrets.token_urlsafe(24)
     verdicts_path = Path(verdicts_path).resolve()
     cache_root = Path(cache_root).resolve()
+    sandbox_root = Path(sandbox_root or DEFAULT_SANDBOX).resolve()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -696,6 +758,27 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768):
                         it["rejected"] = rejected_of(load_verdicts(verdicts_path), it["id"])
                         path = ensure_overlay(it, cache_root)
                     self.send_body(200, Path(path).read_bytes(), "image/jpeg")
+                elif u.path == "/api/shapes":
+                    i = int(q.get("id", ["-1"])[0])
+                    items = collect_items(report_root)
+                    if not 0 <= i < len(items):
+                        raise ValueError("索引越界")
+                    it = items[i]
+                    verdicts = load_verdicts(verdicts_path)
+                    sj = sandbox_json_path(it, sandbox_root)
+                    if sj.exists():                       # 人工编辑版优先
+                        doc = _read_json(sj, {})
+                        shapes = doc.get("shapes", [])
+                        im = cv2.imread(str(it["image"]))
+                        h, w = (im.shape[0], im.shape[1]) if im is not None else (0, 0)
+                    else:
+                        im = cv2.imread(str(it["image"]))
+                        h, w = (im.shape[0], im.shape[1]) if im is not None else (800, 1000)
+                        raw = _shapes_of(it.get("json_path"))
+                        shapes, _ = review_shapes.process_shapes(
+                            raw, rejected_of(verdicts, it["id"]), (h, w))
+                    self.json(200, {"id": it["id"], "shapes": shapes,
+                                    "width": w, "height": h, "edited": sj.exists()})
                 else:
                     self.json(404, {"error": "没有这个页面"})
             except (KeyError, ValueError, OSError) as exc:
@@ -743,6 +826,36 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768):
                     s = compute_stats(items, verdicts)
                     self.json(200, {"n_usable": s["n_usable"], "n_unusable": s["n_unusable"],
                                     "n_total": s["n_total"], "rate": s["usable_rate"]})
+                elif u.path == "/api/save":
+                    cid = payload.get("id")
+                    ent = next((x for x in items if x["id"] == cid), None)
+                    if ent is None:
+                        raise ValueError("id 不在本批候选中")
+                    shapes = payload.get("shapes")
+                    if not isinstance(shapes, list):
+                        raise ValueError("shapes 必须是数组")
+                    verdict = payload.get("verdict") or ("edited" if shapes else "no_lesion")
+                    if verdict not in VERDICTS:
+                        raise ValueError("非法 verdict")
+                    # 校验顶点为数字
+                    clean = []
+                    for s in shapes:
+                        pts = [[float(a), float(b)] for a, b in (s.get("points") or [])]
+                        if len(pts) >= 3:
+                            clean.append({"label": s.get("label", "mass"), "points": pts,
+                                          "shape_type": "polygon", "group_id": None, "flags": {}})
+                    save_sandbox(ent, clean, sandbox_root)
+                    rec = verdicts.get(cid) if isinstance(verdicts.get(cid), dict) else {}
+                    rec.update({"verdict": verdict, "edited": bool(clean),
+                                "at": datetime.now().isoformat(timespec="seconds"),
+                                "reviewer": "review_editor", "n_shapes": len(clean)})
+                    verdicts[cid] = rec
+                    _write_json_atomic(verdicts_path, verdicts)
+                    self.json(200, {"id": cid, "n_shapes": len(clean), "verdict": verdict})
+                elif u.path == "/api/export":
+                    out = payload.get("out") or (Path(report_root).parent / "reviewed_export")
+                    log = export_reviewed(report_root, verdicts_path, sandbox_root, out)
+                    self.json(200, log)
                 elif u.path == "/api/undo":
                     cid = payload.get("id")
                     if cid not in ids:
@@ -766,13 +879,16 @@ def main():
     parser.add_argument("--report-root", type=Path, default=DEFAULT_REPORT_ROOT)
     parser.add_argument("--verdicts", type=Path, default=DEFAULT_VERDICTS)
     parser.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE_ROOT)
+    parser.add_argument("--sandbox", type=Path, default=DEFAULT_SANDBOX,
+                        help="人工标注沙箱（不写患者目录）")
     parser.add_argument("--port", type=int, default=8768)
     args = parser.parse_args()
     count = {}
     items = collect_items(args.report_root, count_out=count)
     print(f"共 {len(items)} 张待审（按图去重）；已排除白底图 {count['n_excluded_bright']} 张"
           "（文字报告截图，未删原图/草稿）；判定库：" + str(args.verdicts), flush=True)
-    server, url = make_server(args.report_root, args.verdicts, args.cache_root, args.port)
+    server, url = make_server(args.report_root, args.verdicts, args.cache_root, args.port,
+                              sandbox_root=args.sandbox)
     print(url, flush=True)
     print("A 可用 / D 不可用 / ← 上一张 / U 撤销；Ctrl+C 结束。真实影像只在本机，不上传。", flush=True)
     try:
