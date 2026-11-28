@@ -122,7 +122,7 @@ def collect_items(report_root, *, count_out: dict | None = None) -> list[dict]:
             entry = by_image.get(key)
             if entry is None:
                 entry = {"id": key, "image": key, "pid": pid,
-                         "name": Path(key).name, "score": None,
+                         "name": Path(key).name, "score": None, "group": "untwin",
                          "candidates": [], "json_path": None, "states": []}
                 by_image[key] = entry
             entry["candidates"].append({"box": c.get("box"), "score": c.get("score"),
@@ -135,11 +135,39 @@ def collect_items(report_root, *, count_out: dict | None = None) -> list[dict]:
                 entry["json_path"] = c["json_path"]
     excluded_keys = {k for k, v in by_image.items()
                      if k in excluded_bright or (v["pid"], v["name"]) in excluded_names}
-    items = sorted((v for k, v in by_image.items() if k not in excluded_keys),
-                   key=lambda e: (e["pid"], e["name"], e["image"]))
+    by_image = {k: v for k, v in by_image.items() if k not in excluded_keys}
+    _twin_entries(root, by_image, excluded_bright, excluded_names)
+    items = sorted(by_image.values(), key=lambda e: (e["pid"], e["name"], e["image"]))
     if count_out is not None:
         count_out["n_excluded_bright"] = len(excluded_keys)
     return items
+
+
+def _twin_entries(root: Path, by_image: dict, excluded_bright, excluded_names) -> None:
+    """把有孪生图（四标记复用医生框 / 两标记机器框）并进审查列表，group=twin。
+
+    这些是 clean_twin 无十字帧，已有成型标注（医生框分割或机器框），进编辑器审。
+    已存在于无孪生候选中的图不重复。
+    """
+    for rp in sorted(root.glob("P*/report.json")):
+        rep = _read_json(rp, {})
+        pid = rp.parent.name
+        for key in ("four_marks_drafts", "two_marks_pending"):
+            for it in rep.get(key, []):
+                img = it.get("clean_twin")
+                if not img:
+                    continue
+                k = str(Path(img).resolve())
+                if k in by_image or k in excluded_bright or (pid, Path(k).name) in excluded_names:
+                    continue
+                mb = it.get("machine_box") or {}
+                box = it.get("box") or mb.get("box")
+                entry = {"id": k, "image": k, "pid": pid, "name": Path(k).name,
+                         "score": mb.get("score"), "group": "twin",
+                         "candidates": ([{"box": box, "score": mb.get("score"),
+                                          "state": "twin"}] if box else []),
+                         "json_path": it.get("json_path"), "states": ["twin"]}
+                by_image[k] = entry
 
 
 def item_shapes(it: dict) -> list[dict]:
@@ -173,6 +201,7 @@ def _public_item(it: dict, verdicts: dict) -> dict:
     v = verdicts.get(it["id"])
     return {"id": it["id"], "image": it["image"], "pid": it["pid"], "name": it["name"],
             "score": it["score"], "verdict": v.get("verdict") if isinstance(v, dict) else None,
+            "group": it.get("group", "untwin"),
             "n_boxes": len(it.get("candidates", [])),
             "rejected_boxes": rejected_of(verdicts, it["id"])}
 

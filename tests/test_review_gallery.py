@@ -100,7 +100,7 @@ class TestCollect(_Case):
         items = gallery.collect_items(self.reports)
         pub = gallery._public_item(items[0], {})
         self.assertEqual(set(pub), {"id", "image", "pid", "name", "score", "verdict",
-                                    "n_boxes", "rejected_boxes"})
+                                    "n_boxes", "rejected_boxes", "group"})
         self.assertIsNone(pub["verdict"])
 
     def _set_hint(self, image: Path, bright_frac: float):
