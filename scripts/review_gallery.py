@@ -397,15 +397,20 @@ kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
   <button id="prev">上一张 (←)</button>
   <button id="undo">撤销 (U)</button>
   <button id="csv">导出 CSV</button>
+  <button id="finishbtn" style="display:none;background:#2d6a9c;color:#fff">完成修改</button>
   <span class="small" id="hint"></span>
 </div>
 <div id="msg"></div>
-<div id="done"><h2>全部审完</h2><div id="donebody" class="small"></div></div>
+<div id="done"><h2>全部审完</h2><div id="donebody" class="small"></div>
+  <div style="margin-top:14px"><button id="back" style="font-size:16px;padding:10px 18px;border-radius:8px;border:0;background:#2d6a9c;color:#fff;cursor:pointer">返回修改最后几张</button>
+  <span class="small">　或按 <kbd>←</kbd> 回上一张改判</span></div>
+</div>
 </main>
 <script>
 const token=new URLSearchParams(location.search).get("token");
 const $=id=>document.getElementById(id);
 let items=[],idx=0,verdicts={},rejected={},history=[],pre=new Image(),preRaw=new Image(),t0=Date.now();
+let revisit=false;   // 返工模式：从结束页返回修改，改判后停在当前张不自动跳
 let mode=localStorage.getItem("rg_mode")||"split";   // 只看原图 / 并排 / 只看叠加
 function imgUrl(i,m){return "/image?token="+encodeURIComponent(token)+"&id="+i+"&mode="+m;}
 function applyMode(){
@@ -476,7 +481,9 @@ async function judge(v){
   const it=cur(); if(!it||!["usable","unusable","unsure"].includes(v))return;
   const prev=verdicts[it.id]||null;
   verdicts[it.id]=v; history.push({id:it.id,prev});           // 乐观更新：连按不卡
-  const at=idx; showNextFrom(at);
+  const at=idx;
+  if(revisit){ show(at); fill(); }        // 返工：停在当前张，方便继续用 ← 挑别的改
+  else showNextFrom(at);
   try{
     await api("/api/verdict",{id:it.id,verdict:v});
     $("msg").textContent="";
@@ -540,6 +547,15 @@ async function boot(){
   api("/api/stats").then(s=>{$("excludednote").textContent=
     "已排除 "+s.n_excluded_bright+" 张白底图（文字报告截图，未删原图/草稿）";}).catch(()=>{});
 }
+function backToReview(){
+  // 回到最后一张已判的图改判；改完继续用 ←/A/S/D 逐张修，不受"全部审完"阻挡
+  if(!items.length)return;
+  revisit=true; $("done").style.display="none"; $("finishbtn").style.display="";
+  show(items.length-1);
+  $("msg").textContent="返工模式：按 ← 往前翻，A/S/D 改判；改完点结束页按钮可再统计";
+}
+$("back").onclick=backToReview;
+$("finishbtn").onclick=()=>{revisit=false;$("finishbtn").style.display="none";idx=items.length;show(idx);finish();};
 $("ok").onclick=()=>judge("usable");
 $("unsure").onclick=()=>judge("unsure");
 $("no").onclick=()=>judge("unusable");

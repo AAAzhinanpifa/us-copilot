@@ -531,6 +531,9 @@ class TestUnsure(_Case):
         self.assertIn("不确定 (S)", text)
         self.assertIn('judge("unsure")', text)
         self.assertIn('k==="s"', text)
+        self.assertIn('id="back"', text)                      # 结束页可返回修改
+        self.assertIn('id="finishbtn"', text)
+        self.assertIn("revisit", text)                        # 返工模式标志
 
 
 if __name__ == "__main__":
