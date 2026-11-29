@@ -110,6 +110,14 @@ $PY scripts/pipeline_review.py --root data/_qc/demo_unprompted --port 8794
 
 `localizer.py` 同时支持本仓库的轻量实验权重和已有 BUSBRA ResUNet；后者输入 RGB/0–1/256×256、严格加载 `state`，推理时不联网。候选分数不是本院校准置信度；无候选不等于人工判定无病灶。公开数据指标与本院机型泛化必须分开报告。
 
+## 成型标注终审界面
+
+`review_gallery.py` 打开即显示机器成型的轮廓，人直接在原图上判断：可用（改过就保存）、无病灶删标注、或抛弃机器标注重标。判定库和人工标注都在本机的 `data/_qc/`，不写患者目录。交互、判定语义和验收口径见 `docs/成型标注审查界面_规格.md`。
+
+```bash
+$PY scripts/review_gallery.py --port 8768     # 只监听 127.0.0.1，启动时打印带 token 的 URL
+```
+
 ## 回归测试
 
 ```bash
