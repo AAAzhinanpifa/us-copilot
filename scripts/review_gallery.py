@@ -694,14 +694,39 @@ $("cvs").addEventListener("mousedown",e=>{
     if(!curPoly)curPoly={label:"mass",points:[]};
     curPoly.points.push([x,y]); dirty=true; draw(); tip(); return;
   }
-  if(hitPt){dragPt=hitPt; sel=hitPt.poly; e.preventDefault(); draw(); return;}
+  if(hitPt){
+    // 记录拖动起点 + 该控制点影响范围（前后各到相邻控制点）
+    const pts=polys[hitPt.poly].points;
+    dragPt={poly:hitPt.poly, pt:hitPt.pt,
+            startX:pts[hitPt.pt][0], startY:pts[hitPt.pt][1],
+            snapshot:pts.map(p=>[p[0],p[1]])};
+    sel=hitPt.poly; e.preventDefault(); draw(); return;}
   const [x,y]=toNat(e.clientX,e.clientY);
   sel=-1; for(let i=polys.length-1;i>=0;i--){if(polys[i].points.length>=3&&pip(x,y,polys[i].points)){sel=i;handleMode=true;break;}}
   draw();
 });
 $("cvs").addEventListener("mousemove",e=>{
   const c=$("cvs");
-  if(dragPt){const [x,y]=toNat(e.clientX,e.clientY); polys[dragPt.poly].points[dragPt.pt]=[x,y]; dirty=true; draw(); return;}
+  if(dragPt){
+    const [nx,ny]=toNat(e.clientX,e.clientY);
+    const dx=nx-dragPt.startX, dy=ny-dragPt.startY;
+    const pts=polys[dragPt.poly].points;
+    const orig=dragPt.snapshot;   // 拖动开始时的原始坐标
+    // 找该控制点在 sparse 序列里的位置，确定影响范围
+    const sparse=sparsePts(orig);
+    const si=sparse.findIndex(p=>p===orig[dragPt.pt]||(Math.abs(p[0]-orig[dragPt.pt][0])<0.5&&Math.abs(p[1]-orig[dragPt.pt][1])<0.5));
+    const prev=si>0?orig.indexOf(sparse[si-1]):0;
+    const next=si<sparse.length-1?orig.indexOf(sparse[si+1]):orig.length-1;
+    const center=dragPt.pt;
+    for(let i=0;i<pts.length;i++){
+      if(i<prev||i>next)continue;           // 不在影响范围内不动
+      // 高斯权重：控制点本身=1，距离越远衰减越大
+      const dist=Math.abs(i-center);
+      const sigma=Math.max(1,(next-prev)/4);
+      const w=Math.exp(-0.5*(dist/sigma)*(dist/sigma));
+      pts[i]=[orig[i][0]+dx*w, orig[i][1]+dy*w];
+    }
+    dirty=true; draw(); return;}
   if(!natW)return;
   const [cx,cy]=toCv(e.clientX,e.clientY);
   refreshHit(cx,cy);
