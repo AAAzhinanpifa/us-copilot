@@ -118,6 +118,17 @@ $PY scripts/pipeline_review.py --root data/_qc/demo_unprompted --port 8794
 $PY scripts/review_gallery.py --port 8768     # 只监听 127.0.0.1，启动时打印带 token 的 URL
 ```
 
+### Windows 绿色审查版（不需要 Python / CUDA）
+
+给没有开发环境的电脑使用时，构建 `US-Copilot-Windows.zip`。它包含 Windows x64 Python、NumPy、OpenCV 和审查工作台，不包含机器预标注模型、患者影像或权重。用户解压后双击 `Start-US-Copilot.bat`，选择“图片 + 同名 Labelme JSON”文件夹即可开始审查；原图和原始 JSON 不修改，进度保存在工作区。
+
+```powershell
+# 构建者在 Windows x64 上执行（首次需联网下载官方运行时和 wheel）
+py -3.12 packaging/windows/build_portable.py --zip
+```
+
+也可在 GitHub 仓库 Actions 手动运行 **windows-portable-review**，下载构建并做过 Windows 冒烟验证的 ZIP。工作台也可在已有 Python 环境中启动：`python scripts/review_app.py`。工作区独立于仓库；Windows 默认在程序目录的 `workspace`，普通源码运行默认在系统用户数据目录。首期仅审查版，不包含从原始患者文件夹自动生成草稿。
+
 ## 回归测试
 
 ```bash

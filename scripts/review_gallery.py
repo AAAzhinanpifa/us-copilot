@@ -1201,6 +1201,8 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768, sandbo
                 self.json(400, {"error": str(exc)})
 
     server = HTTPServer(("127.0.0.1", port), Handler)
+    # 内嵌工作台代理时使用工作台令牌，避免把内部服务 token 暴露到 URL。
+    server.review_token = token
     return server, f"http://127.0.0.1:{server.server_port}/?token={token}"
 
 
