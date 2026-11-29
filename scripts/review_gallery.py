@@ -475,7 +475,7 @@ main{padding:12px 18px;max-width:1500px;margin:0 auto}
 .small{color:#93a5b3;font-size:13px}
 kbd{background:#2a353e;border-radius:4px;padding:1px 6px;font-size:12px}
 </style></head><body>
-<header>成型标注审查 · <kbd>A</kbd>/<kbd>Enter</kbd> 可用（改过就保存） / <kbd>N</kbd> 无病灶删除 / <kbd>R</kbd> 抛弃机器标注重标 / <kbd>S</kbd> 不确定 / <kbd>D</kbd> 不可用 / <kbd>←</kbd><kbd>→</kbd> 翻页 / <kbd>Del</kbd> 删除选中轮廓 / <kbd>1</kbd><kbd>2</kbd> 取消对应框 · 顶点直接拖动 · 真实影像只在本机，不上传
+<header>成型标注审查 · <kbd>A</kbd>/<kbd>Enter</kbd> 可用（改过就保存） / <kbd>N</kbd> 无病灶删除 / <kbd>R</kbd> 抛弃机器标注重标 / <kbd>S</kbd> 不确定 / <kbd>D</kbd> 不可用 / <kbd>←</kbd><kbd>→</kbd> 翻页 / <kbd>E</kbd> 显示控制点 / <kbd>Del</kbd> 删除选中 / <kbd>1</kbd><kbd>2</kbd> 取消框 · 真实影像只在本机，不上传
 <span id="excludednote" class="small"></span></header>
 <div id="bar"><div id="fill"></div></div>
 <main>
@@ -591,7 +591,9 @@ async function toggleBox(it,b){
 // ---------------- 成型标注画布（主界面，常驻） ----------------
 // polys = 当前图全部轮廓（原图坐标）。打开即载入机器成型标注；顶点可直接拖。
 let polys=[],machine=[],boxes=[],curPoly=null,drawMode=false,dragPt=null,natW=0,natH=0,bgImg=null;
-let sel=-1,dirty=false,baseEdited=false,reqSeq=0,ready=false;   // ready=当前图标注已载入，可操作
+let sel=-1,dirty=false,baseEdited=false,reqSeq=0,ready=false;
+let handleMode=false;        // E：显示选中轮廓的控制点（稀疏，≤24 个）
+let hitPt=null;               // 鼠标位置命中的顶点缓存   // ready=当前图标注已载入，可操作
 function toCv(x,y){const c=$("cvs"),r=c.getBoundingClientRect();
   return [(x-r.left)*c.width/r.width,(y-r.top)*c.height/r.height];}
 function toNat(x,y){const c=$("cvs");const [cx,cy]=toCv(x,y);return [cx*natW/c.width,cy*natH/c.height];}
@@ -610,6 +612,7 @@ async function loadShapes(i){
   polys=(d.shapes||[]).map(s=>({label:s.label||"mass",points:s.points.map(p=>[p[0],p[1]])}));
   baseEdited=!!d.edited;
   boxes=d.boxes||[];
+  handleMode=false; hitPt=null;
   sel=-1; dirty=false; curPoly=null; drawMode=false;
   resizeCanvas(); draw(); tip();
 }
@@ -617,13 +620,20 @@ function tip(extra){
   if(extra){$("edittip").textContent=extra;return;}
   const src=baseEdited?"人工版":"机器版";
   if(drawMode)$("edittip").textContent=`描点中：点击加顶点，双击或 Enter 闭合（已点 ${curPoly?curPoly.points.length:0} 个）`;
-  else $("edittip").textContent=`原图 ${natW}×${natH} · ${polys.length} 个轮廓（${src}${dirty?"，已改动未保存":""}）· 拖顶点微调；点轮廓内部可选中后按 Del 删除`;
+  else $("edittip").textContent=`原图 ${natW}×${natH} · ${polys.length} 个轮廓（${src}${dirty?"，已改动未保存":""}）· 点轮廓选中，按 E 显示控制点后拖动微调；Del 删除`;
 }
 function pip(x,y,pts){let inside=false;
   for(let i=0,j=pts.length-1;i<pts.length;j=i++){
     const [xi,yi]=pts[i],[xj,yj]=pts[j];
     if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)inside=!inside;
   } return inside;}
+function sparsePts(pts){
+  const MAX=24;
+  if(pts.length<=MAX)return pts;
+  const step=(pts.length-1)/(MAX-1), out=[];
+  for(let i=0;i<MAX;i++)out.push(pts[Math.round(i*step)]);
+  return out;
+}
 function draw(){
   const c=$("cvs"),g=c.getContext("2d");
   g.clearRect(0,0,c.width,c.height);
@@ -640,11 +650,14 @@ function draw(){
   polys.forEach((p,i)=>{
     if(p.points.length<2)return;
     const on=i===sel;
-    path(p); g.strokeStyle=on?"#ffd54f":"#7CFC00"; g.lineWidth=on?3:2; g.stroke();
-    if(p.points.length>=3){g.fillStyle=on?"rgba(255,213,79,0.16)":"rgba(124,252,0,0.12)";g.fill();}
-    p.points.forEach(pt=>{g.beginPath();g.arc(pt[0]*sx,pt[1]*sy,4,0,7);g.fillStyle="#fff";g.fill();
-      g.strokeStyle=on?"#ffd54f":"#7CFC00";g.lineWidth=1.5;g.stroke();});
-    g.fillStyle=on?"#ffd54f":"#7CFC00"; g.font="bold 14px sans-serif";
+    path(p); g.strokeStyle=on?"#ffd54f":"#7CFC00"; g.lineWidth=on?1.5:1; g.stroke();
+    if(p.points.length>=3){g.fillStyle=on?"rgba(255,213,79,0.06)":"rgba(124,252,0,0.06)";g.fill();}
+    // 顶点：只在 handleMode 且是当前选中轮廓时显示，稀疏抽样 ≤24 个
+    if(on&&handleMode){
+      sparsePts(p.points).forEach(pt=>{g.beginPath();g.arc(pt[0]*sx,pt[1]*sy,3,0,7);
+        g.fillStyle="#fff";g.fill();g.strokeStyle="#0a0";g.lineWidth=1;g.stroke();});
+    }
+    g.fillStyle=on?"#ffd54f":"#7CFC00"; g.font="bold 13px sans-serif";
     g.fillText(String(i+1),p.points[0][0]*sx+7,p.points[0][1]*sy-7);
   });
   if(curPoly&&curPoly.points.length){
@@ -660,13 +673,17 @@ function draw(){
   $("annCap").textContent=`成型标注 · ${polys.length+(curPoly?1:0)} 个轮廓`+(dirty?" · 未保存":"")+(baseEdited?" · 人工版":"");
 }
 function hitVertex(cx,cy){
+  // 缓存版本：只在 onmousemove 里调用并写入 hitPt；mousedown 直接读 hitPt
+  if(!handleMode||sel<0||!polys[sel])return null;
   const sx=c_scaleX(),sy=c_scaleY();
-  for(let i=polys.length-1;i>=0;i--)for(let j=polys[i].points.length-1;j>=0;j--){
-    const pt=polys[i].points[j];
-    if(Math.hypot(pt[0]*sx-cx,pt[1]*sy-cy)<9)return{poly:i,pt:j};
+  const pts=polys[sel].points, sparse=sparsePts(pts);
+  for(let j=0;j<sparse.length;j++){
+    const pt=sparse[j];
+    if(Math.hypot(pt[0]*sx-cx,pt[1]*sy-cy)<8)return{poly:sel,pt:pts.indexOf(pt)};
   }
   return null;
 }
+function refreshHit(cx,cy){hitPt=hitVertex(cx,cy);}
 function c_scaleX(){return $("cvs").width/natW;} function c_scaleY(){return $("cvs").height/natH;}
 $("cvs").addEventListener("mousedown",e=>{
   if(e.button!==0||!ready)return;
@@ -677,10 +694,9 @@ $("cvs").addEventListener("mousedown",e=>{
     if(!curPoly)curPoly={label:"mass",points:[]};
     curPoly.points.push([x,y]); dirty=true; draw(); tip(); return;
   }
-  const hit=hitVertex(cx,cy);
-  if(hit){dragPt=hit; sel=hit.poly; e.preventDefault(); draw(); return;}
+  if(hitPt){dragPt=hitPt; sel=hitPt.poly; e.preventDefault(); draw(); return;}
   const [x,y]=toNat(e.clientX,e.clientY);
-  sel=-1; for(let i=polys.length-1;i>=0;i--){if(polys[i].points.length>=3&&pip(x,y,polys[i].points)){sel=i;break;}}
+  sel=-1; for(let i=polys.length-1;i>=0;i--){if(polys[i].points.length>=3&&pip(x,y,polys[i].points)){sel=i;handleMode=true;break;}}
   draw();
 });
 $("cvs").addEventListener("mousemove",e=>{
@@ -688,7 +704,8 @@ $("cvs").addEventListener("mousemove",e=>{
   if(dragPt){const [x,y]=toNat(e.clientX,e.clientY); polys[dragPt.poly].points[dragPt.pt]=[x,y]; dirty=true; draw(); return;}
   if(!natW)return;
   const [cx,cy]=toCv(e.clientX,e.clientY);
-  c.style.cursor=drawMode?"crosshair":(hitVertex(cx,cy)?"grab":"default");
+  refreshHit(cx,cy);
+  c.style.cursor=drawMode?"crosshair":(hitPt?"grab":"default");
 });
 window.addEventListener("mouseup",()=>{dragPt=null;});
 $("cvs").addEventListener("dblclick",e=>{
@@ -931,6 +948,7 @@ document.addEventListener("keydown",e=>{
   else if(k==="r"||k==="R"){e.preventDefault();startRedraw();}
   else if(k==="Delete"||k==="Backspace"){e.preventDefault();delSel();}
   else if(k==="Escape"){if(drawMode&&curPoly){curPoly=null;drawMode=false;draw();tip();}}
+  else if(k==="e"||k==="E"){e.preventDefault();handleMode=!handleMode;hitPt=null;draw();}
   else if(k==="a"||k==="A"){e.preventDefault();saveAs("accept");}
   else if(k==="s"||k==="S"){e.preventDefault();judge("unsure");}
   else if(k==="d"||k==="D"){e.preventDefault();judge("unusable");}

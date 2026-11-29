@@ -62,6 +62,11 @@ const G = (page, expr) => page.evaluate(expr);
   // 2. 微调：拖离 (300,80) 最近的顶点 → (+40,+30)
   const vi = await G(page, '(() => { let bi = 0, bd = 1e9; polys[0].points.forEach((p, i) => { const d = Math.hypot(p[0] - 300, p[1] - 80); if (d < bd) { bd = d; bi = i; } }); return bi; })()');
   check('机器轮廓含顶点 (300,80)（嵌套修正后为 4 顶点矩形）', await G(page, `polys[0].points.length`) === 4);
+  // 先点轮廓内部选中，再开控制点（handleMode），再拖顶点
+  let [cx0, cy0] = await cvPt(200, 170);   // 矩形内部
+  await page.mouse.click(cx0, cy0);
+  await page.waitForFunction(() => sel >= 0 && handleMode, null, { timeout: 5000 });
+  // 选中后 handleMode 已为 true，不需要再按 E
   let [x, y] = await cvPt(300, 80);
   await page.mouse.move(x, y); await page.mouse.down();
   await page.mouse.move(x + 20, y + 10, { steps: 3 }); await page.mouse.move(x + 40, y + 30, { steps: 5 }); await page.mouse.up();
