@@ -4,7 +4,7 @@
     py -3.12 packaging/windows/build_portable.py --output dist/US-Copilot-Windows --zip
 
 生成的目录可整体压缩为 zip；用户解压后双击 Start-US-Copilot.bat。
-首次打包需联网下载 embeddable Python、pip 和 wheel，之后可用 --cache 复用。
+首次打包需联网下载官方 Python 运行时、pip 和 wheel，之后可用 --cache 复用。
 """
 import argparse
 import json
@@ -20,7 +20,6 @@ ROOT = Path(__file__).resolve().parents[2]
 PYTHON_VERSION = "3.12.10"
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
-APP_DIRS = ("us_copilot_core", "scripts")
 
 
 def download(url: str, destination: Path) -> Path:
@@ -51,9 +50,14 @@ def main():
     app = output / "app"
     runtime.mkdir(parents=True)
     app.mkdir()
-    archive = download(PYTHON_URL, args.cache / "python-embed.zip")
-    with zipfile.ZipFile(archive) as zf:
-        zf.extractall(runtime)
+    archive = download(f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-amd64.exe",
+                       args.cache / "python-installer.exe")
+    # 从同一 CPython 官方安装包展开完整、可移动的运行时，含 tkinter 原生目录选择框。
+    # 不混用 embed 包与安装器，避免 tcl/DLL 搜索路径不一致。
+    layout = args.cache / "python-layout"
+    if not (layout / "python.exe").is_file():
+        subprocess.check_call([str(archive), "/quiet", "/layout", str(layout)], timeout=300)
+    shutil.copytree(layout, runtime)
     for pth in runtime.glob("python*._pth"):
         lines = [line for line in pth.read_text(encoding="utf-8").splitlines()
                  if not line.strip().startswith("#")]
@@ -71,24 +75,8 @@ def main():
     subprocess.check_call([str(runtime / "python.exe"), "-m", "pip", "install", "--no-index",
                            "--find-links", str(wheel), "--no-compile",
                            "numpy", "opencv-python-headless"])
-    # 嵌入版 Python 不带 tkinter；从 CPython Windows 安装包提取原生目录选择框所需文件。
-    installer = download(f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-amd64.exe",
-                         args.cache / "python-installer.exe")
-    layout = args.cache / "python-layout"
-    if not (layout / "Lib" / "tkinter").is_dir():
-        subprocess.check_call([str(installer), "/quiet", "/layout", str(layout)], timeout=300)
-    for relative in ("DLLs/_tkinter.pyd", "DLLs/tcl86t.dll", "DLLs/tk86t.dll",
-                     "DLLs/zlib1.dll"):
-        source = layout / relative
-        if source.is_file():
-            shutil.copy2(source, runtime / source.name)
-    for name in ("tcl", "Lib/tkinter"):
-        source = layout / name
-        target = runtime / ("tcl" if name == "tcl" else "tkinter")
-        if source.is_dir():
-            shutil.copytree(source, target)
-    if not (runtime / "_tkinter.pyd").is_file() or not (runtime / "tkinter").is_dir():
-        raise RuntimeError("嵌入式 Python 缺少 tkinter，无法提供原生文件夹选择框。")
+    if not (runtime / "DLLs" / "_tkinter.pyd").is_file() or not (runtime / "Lib" / "tkinter").is_dir():
+        raise RuntimeError("Portable Python is missing tkinter; folder picker cannot work.")
     # 白名单：审查版只携带必要模块，不复制整个脚本目录或任何数据/模型目录。
     (app / "scripts").mkdir()
     (app / "us_copilot_core").mkdir()

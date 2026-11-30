@@ -141,7 +141,7 @@ class PortableReviewTests(unittest.TestCase):
         self.assertNotIn("/Users/", bat)
         builder = (ROOT / "packaging/windows/build_portable.py").read_text(encoding="utf-8")
         self.assertIn("opencv-python-headless", builder)
-        self.assertIn("python-{PYTHON_VERSION}-embed-amd64.zip", builder)
+        self.assertIn("python-{PYTHON_VERSION}-amd64.exe", builder)
         self.assertNotIn("torch", builder)
 
 
