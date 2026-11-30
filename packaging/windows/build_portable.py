@@ -57,7 +57,7 @@ def main():
     layout = args.cache / "python-layout"
     if not (layout / "python.exe").is_file():
         subprocess.check_call([str(archive), "/quiet", "/layout", str(layout)], timeout=300)
-    shutil.copytree(layout, runtime)
+    shutil.copytree(layout, runtime, dirs_exist_ok=True)
     for pth in runtime.glob("python*._pth"):
         lines = [line for line in pth.read_text(encoding="utf-8").splitlines()
                  if not line.strip().startswith("#")]
