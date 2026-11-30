@@ -28,7 +28,8 @@ class PortableReviewTests(unittest.TestCase):
         image = np.full((120, 160, 3), 50, np.uint8)
         cv2.ellipse(image, (80, 60), (30, 20), 0, 0, 360, (150, 150, 150), -1)
         self.image = self.source / "image one.png"
-        cv2.imwrite(str(self.image), image)
+        from us_copilot_core.review_image_io import imwrite
+        self.assertTrue(imwrite(self.image, image))
         self.annotation = self.image.with_suffix(".json")
         self.annotation.write_text(json.dumps({
             "version": "5.0.1", "flags": {}, "shapes": [{

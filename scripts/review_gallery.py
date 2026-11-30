@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from us_copilot_core import labelme_io  # noqa: E402
 from us_copilot_core import review_shapes  # noqa: E402
+from us_copilot_core.review_image_io import imread, imwrite  # noqa: E402
 
 DEFAULT_REPORT_ROOT = ROOT / "data" / "_qc" / "trial_15_v3"
 DEFAULT_VERDICTS = ROOT / "data" / "_qc" / "review_verdicts.json"
@@ -206,7 +207,7 @@ def sandbox_json_path(it: dict, sandbox_root) -> Path:
 def save_sandbox(it: dict, shapes: list[dict], sandbox_root) -> Path:
     """把人工标注（轮廓顶点，原图坐标）写进沙箱 labelme JSON。"""
     out = sandbox_json_path(it, sandbox_root)
-    im = cv2.imread(str(it["image"]))
+    im = imread(str(it["image"]))
     h, w = (im.shape[0], im.shape[1]) if im is not None else (0, 0)
     doc = {"version": "5.0.1", "flags": {}, "shapes": shapes,
            "imagePath": it["name"], "imageData": None,
@@ -235,7 +236,7 @@ def export_reviewed(report_root, verdicts_path, sandbox_root, out_dir) -> dict:
             doc = _read_json(sj, {})
             n_edited += 1
         else:
-            im = cv2.imread(str(it["image"]))
+            im = imread(str(it["image"]))
             h, w = (im.shape[0], im.shape[1]) if im is not None else (800, 1000)
             raw = _shapes_of(it.get("json_path"))
             shapes, _ = review_shapes.process_shapes(raw, rejected_of(verdicts, it["id"]), (h, w))
@@ -286,7 +287,7 @@ def raw_path(it: dict, cache_root) -> Path:
 
 def _scaled_image(it: dict) -> np.ndarray:
     """原图只读缩放（最大边 1400，不画线）；不写患者目录。"""
-    image = cv2.imread(str(it["image"]), cv2.IMREAD_COLOR)
+    image = imread(str(it["image"]), cv2.IMREAD_COLOR)
     if image is None:
         raise FileNotFoundError(f"读不到原图: {it['image']}")
     h, w = image.shape[:2]
@@ -300,7 +301,7 @@ def _scaled_image(it: dict) -> np.ndarray:
 def _save_jpeg(path: Path, image: np.ndarray) -> None:
     if not path.parent.exists():
         path.parent.mkdir(parents=True)
-    if not cv2.imwrite(str(path), image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]):
+    if not imwrite(path, image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]):
         raise IOError(f"缓存写入失败: {path}")
 
 
@@ -327,7 +328,7 @@ def ensure_overlay(it: dict, cache_root) -> Path:
     if (out.is_file() and stamp.is_file()
             and out.stat().st_mtime >= _json_mtime(it)):
         return out
-    original = cv2.imread(str(it["image"]), cv2.IMREAD_COLOR)
+    original = imread(str(it["image"]), cv2.IMREAD_COLOR)
     if original is None:
         raise FileNotFoundError(f"读不到原图: {it['image']}")
     h, w = original.shape[:2]
@@ -1074,7 +1075,7 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768, sandbo
                     it = items[i]
                     ent = it
                     verdicts = load_verdicts(verdicts_path)
-                    im = cv2.imread(str(it["image"]))
+                    im = imread(str(it["image"]))
                     h, w = (im.shape[0], im.shape[1]) if im is not None else (800, 1000)
                     # 机器成型标注：扣掉人工取消的框 + 甜甜圈嵌套修正
                     raw = _shapes_of(it.get("json_path"))
