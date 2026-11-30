@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from . import labelme_io
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 # --- 阈值（经验值；彩色帧阈值未经真值验证）---
 COLOR_CHROMA = 40          # 像素三通道最大差 > 此值算"有颜色"（灰阶图 JPEG 噪声一般 <10）
@@ -128,7 +129,7 @@ def qc_patient(patient_dir: str | Path, max_issues: int = MAX_ISSUES) -> dict:
 
     color: dict[str, float] = {}
     for p in images:
-        img = cv2.imread(str(p))
+        img = review_imread(str(p))
         if img is not None:
             color[str(p.relative_to(d))] = round(color_fraction(img), 4)
 

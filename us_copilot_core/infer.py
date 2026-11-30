@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 _PRED_DIR = "_predictions"
 BACKENDS = ("stub", "medsam2")
@@ -45,7 +46,7 @@ def predict_masks(ref_image: str, patient_dir: str | Path,
         raise ValueError("medsam2 后端需要 box（caliper 框，原坐标 x1,y1,x2,y2）")
     results = []
     for img_path in imgs:
-        img = cv2.imread(str(img_path))
+        img = review_imread(str(img_path))
         if img is None:
             continue
         h, w = img.shape[:2]
@@ -55,7 +56,7 @@ def predict_masks(ref_image: str, patient_dir: str | Path,
         else:
             mask = _stub_mask(w, h)
         mask_path = preds_dir / (img_path.stem + "_mask.png")
-        if not cv2.imwrite(str(mask_path), (mask * 255).astype(np.uint8)):
+        if not review_imwrite(str(mask_path), (mask * 255).astype(np.uint8)):
             raise IOError(f"掩膜写入失败: {mask_path}")
         results.append({
             "image": str(img_path.resolve()),
@@ -77,7 +78,7 @@ def predict_lesions(image_path: str | Path, patient_dir: str | Path,
     if backend == "medsam2" and any(b is None for b in boxes):
         raise ValueError("medsam2 后端每个病灶都需要 box（caliper 框，原坐标 x1,y1,x2,y2）")
     img_path = Path(image_path)
-    img = cv2.imread(str(img_path))
+    img = review_imread(str(img_path))
     if img is None:
         raise FileNotFoundError(f"读不到图像: {img_path}")
     h, w = img.shape[:2]
@@ -92,7 +93,7 @@ def predict_lesions(image_path: str | Path, patient_dir: str | Path,
     paths = []
     for k, m in enumerate(masks):
         p = preds_dir / f"{img_path.stem}_lesion{k}.png"
-        if not cv2.imwrite(str(p), (m * 255).astype(np.uint8)):
+        if not review_imwrite(str(p), (m * 255).astype(np.uint8)):
             raise IOError(f"掩膜写入失败: {p}")
         paths.append(str(p.resolve()))
     return paths
@@ -117,7 +118,7 @@ def uncertainty_regions(mask_path: str, top_k: int = 3) -> list[dict]:
 
     真实版将接入模型的不确定性图（EH-former 思想迁移点）。
     """
-    m = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+    m = review_imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
     if m is None or m.max() == 0:
         return []
     ys, xs = np.where(m > 0)

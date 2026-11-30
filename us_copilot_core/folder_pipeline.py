@@ -18,6 +18,7 @@ import numpy as np
 
 from . import caliper, labelme_io, reference, twin_matching
 from .annotate import preannotate
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 DEFAULT_OUT_ROOT = Path(__file__).resolve().parents[1] / "data" / "_qc" / "folder_pipeline"
 PATIENTS_ROOT = Path(__file__).resolve().parents[1] / "data" / "patients"
@@ -91,7 +92,7 @@ def _fold_duplicates(paths, imgs):
 
 
 def run_folder(folder, out_dir=None, *, segment=False, label=None,
-               allow_external_write=False) -> dict:
+               allow_external_write=False, segment_output_dir=None) -> dict:
     """单文件夹状态机：A 暖色筛查 → B ROI → C 配对 → D 差分标记 → E 分割（可选）。
 
     - segment=True 必须显式给 label；只对分组无歧义的 four_marks 对在 clean_twin
@@ -123,7 +124,7 @@ def run_folder(folder, out_dir=None, *, segment=False, label=None,
 
     imgs = {}
     for p in images:
-        img = cv2.imread(str(p), cv2.IMREAD_COLOR)
+        img = review_imread(str(p), cv2.IMREAD_COLOR)
         if img is None:
             report["needs_review"].append({"image": p.name, "reasons": ["unreadable_image"]})
             continue
@@ -312,7 +313,8 @@ def run_folder(folder, out_dir=None, *, segment=False, label=None,
         for draft in report["four_marks_drafts"]:
             try:
                 r = preannotate(d, lesions=[{"label": label, "box": draft["box"]}],
-                                image=draft["clean_twin"], require_reference=False)
+                                image=draft["clean_twin"], require_reference=False,
+                                output_dir=segment_output_dir)
             except FileExistsError:
                 # 重跑：该帧已有 JSON（可能含人工修正），不覆盖也不算分割失败
                 draft["skipped"] = "already_annotated"

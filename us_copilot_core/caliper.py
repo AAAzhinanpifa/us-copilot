@@ -8,6 +8,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 # 保留旧调用方的常量导入；不再用亮核阈值或碎片聚类进行检测。
 BRIGHT_THRESH = 200
@@ -490,7 +491,7 @@ def detect_caliper_box(image_path: str | Path, roi=None, groups=None) -> dict:
     groups=None 时尝试 suggest_groups：唯一可信才出框，歧义/数量不对 → needs_review；
     零检出 → not_selected（暂不入选，不是确定无医生提示）。
     """
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    image = review_imread(str(image_path), cv2.IMREAD_COLOR)
     if image is None:
         raise FileNotFoundError(f"读图失败: {image_path}")
     detections = detect_cross_detections(image, roi=roi)

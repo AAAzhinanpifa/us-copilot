@@ -17,6 +17,7 @@ import pymupdf
 
 from . import caliper
 from .labelme_io import atomic_write_text
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 REVIEW_FILE = "_ref_review.json"
 CANDIDATE_DIR = "_ref_candidates"
@@ -46,7 +47,7 @@ def resolve_image(patient_dir, image) -> Path:
 
 def _load_image(patient_dir, image):
     p = resolve_image(patient_dir, image)
-    img = cv2.imread(str(p), cv2.IMREAD_COLOR)
+    img = review_imread(str(p), cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError(f"无法解码图像: {p.name}")
     return p, img

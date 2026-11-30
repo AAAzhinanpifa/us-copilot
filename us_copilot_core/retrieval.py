@@ -19,6 +19,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 # --- 可调参数（P001 实测标定）---
 SCALES = (0.5, 0.65, 0.8, 1.0, 1.2)  # 病灶在 不同帧的尺度变化范围
@@ -46,12 +47,12 @@ def build_template(ref_image: str | Path, mask_path: str | Path | None = None,
     优先级：mask（MedSAM2 掩膜，取包围盒）> box（caliper 框）。
     返回灰度图；失败抛 ValueError。
     """
-    ref = cv2.imread(str(ref_image), cv2.IMREAD_GRAYSCALE)
+    ref = review_imread(str(ref_image), cv2.IMREAD_GRAYSCALE)
     if ref is None:
         raise FileNotFoundError(f"读参照帧失败: {ref_image}")
     h, w = ref.shape
     if mask_path is not None:
-        mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+        mask = review_imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
         if mask is None:
             raise FileNotFoundError(f"读掩膜失败: {mask_path}")
         ys, xs = np.where(mask > 0)
@@ -95,7 +96,7 @@ def rank_frames(patient_dir: str | Path, template: np.ndarray,
         ref_names = set()
     rows = []
     for p in imgs:
-        img = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        img = review_imread(str(p), cv2.IMREAD_GRAYSCALE)
         if img is None:
             continue
         score = round(match_score(img, template), 4)

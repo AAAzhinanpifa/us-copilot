@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 
 def boxes_from_mask(mask: np.ndarray, score: float = 0.0, pad: float = 0.12,
@@ -49,7 +50,7 @@ def predict_candidates(image_path, checkpoint, *, device="auto", roi=None,
         device = "mps" if torch.backends.mps.is_available() else "cpu"
     payload = torch.load(checkpoint, map_location=device, weights_only=False)
     fmt = payload.get("format")
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    image = review_imread(str(image_path), cv2.IMREAD_COLOR)
     if image is None:
         raise FileNotFoundError(f"读不到候选图: {image_path}")
     h, w = image.shape[:2]

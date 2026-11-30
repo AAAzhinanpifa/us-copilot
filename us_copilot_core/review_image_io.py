@@ -9,11 +9,16 @@ import numpy as np
 
 
 def imread(path, flags=cv2.IMREAD_COLOR):
-    """优先 OpenCV；失败时用字节读取，兼容 Windows 非 ASCII 路径。"""
+    """优先 OpenCV；只有非 ASCII 路径失败时才走字节解码，保持原失败语义。"""
     path = Path(path)
     image = cv2.imread(str(path), flags)
     if image is not None:
         return image
+    try:
+        str(path).encode("ascii")
+        return None
+    except UnicodeEncodeError:
+        pass
     try:
         data = np.fromfile(str(path), dtype=np.uint8)
     except OSError:
@@ -22,10 +27,15 @@ def imread(path, flags=cv2.IMREAD_COLOR):
 
 
 def imwrite(path, image, params=None):
-    """优先 OpenCV；失败时内存编码后写字节，成功返回 True。"""
+    """优先 OpenCV；只有非 ASCII 路径失败时才走内存编码写字节。"""
     path = Path(path)
     if cv2.imwrite(str(path), image, params or []):
         return True
+    try:
+        str(path).encode("ascii")
+        return False
+    except UnicodeEncodeError:
+        pass
     suffix = path.suffix or ".jpg"
     ok, buffer = cv2.imencode(suffix, image, params or [])
     if not ok:

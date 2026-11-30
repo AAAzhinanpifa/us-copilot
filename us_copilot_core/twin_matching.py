@@ -24,6 +24,7 @@ import numpy as np
 from . import qc
 from .caliper import _arm_contrast
 from .reference import suggest_roi
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 # --- 非超声图"可选提示"（2026-11-25 撤销自动排除；阈值粗、未经真实图校准）---
 # 只写报告的 non_ultrasound_hint 供人终审参考，**不进 excluded、不拦流程**。
@@ -298,7 +299,7 @@ def find_twin_pairs(image_paths, *, imgs=None, rois=None, rejected=None) -> list
     for p in paths:
         img = given_imgs.get(p)
         if img is None:
-            img = cv2.imread(str(p), cv2.IMREAD_COLOR)
+            img = review_imread(str(p), cv2.IMREAD_COLOR)
         if img is None:
             continue
         imgs[p] = img

@@ -9,6 +9,7 @@
 from pathlib import Path
 
 import numpy as np
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 _ROOT = Path(__file__).resolve().parents[1]
 _MEDSAM2 = _ROOT / "models" / "MedSAM2"
@@ -62,7 +63,7 @@ def _load_tensor(paths) -> "np.ndarray":
 
     imgs = []
     for p in paths:
-        bgr = cv2.imread(str(p))
+        bgr = review_imread(str(p))
         if bgr is None:
             raise FileNotFoundError(f"读图失败: {p}")
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
@@ -101,7 +102,7 @@ def predict_masks(image_path, boxes):
     import cv2
     import torch
 
-    img = cv2.imread(str(image_path))
+    img = review_imread(str(image_path))
     if img is None:
         raise FileNotFoundError(f"读图失败: {image_path}")
     h, w = img.shape[:2]
@@ -142,7 +143,7 @@ def propagate_masks(ref_image, box, target_paths):
     import torch
 
     paths = [str(ref_image)] + [str(p) for p in target_paths]
-    h, w = cv2.imread(paths[0]).shape[:2]
+    h, w = review_imread(paths[0]).shape[:2]
     tensor = torch.from_numpy(_load_tensor(paths))
 
     def _run(predictor, device):

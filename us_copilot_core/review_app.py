@@ -322,8 +322,8 @@ a{color:var(--blue);text-decoration:none}#progress{font-size:13px;color:var(--mu
 </style></head><body><main>
 <h1>US-Copilot</h1><div class="sub">成型标注终审 · 本机运行 · 不上传影像</div>
 <section class="panel"><h2>开始</h2>
-<div class="row"><button class="primary" id="import">导入图片与标注</button><button id="ws">更换工作区</button><span id="progress"></span></div>
-<p class="hint">选择“图片 + 同名 Labelme JSON”所在文件夹，或已有报告目录。只读原图；人工修改保存在工作区，不改原始标注。<br>本版本不含机器预标注模型，也没有 GPU 依赖。</p></section>
+<div class="row"><button class="primary" id="auto">自动出草稿</button><button id="import">导入图片与标注</button><button id="ws">更换工作区</button><button id="check">模型自检</button><span id="progress"></span></div>
+<p class="hint">自动出草稿：选择原始患者文件夹（图片，可含 PDF），自动定位并分割，结果直接进入终审。原图只读，机器 JSON 与中间掩膜写工作区。<br>导入已有标注：选择“图片 + 同名 Labelme JSON”所在文件夹，或已有报告目录。人工修改保存在工作区，不改原始标注。<br><span id="modelinfo">读取模型状态…</span></p></section>
 <section class="panel"><div class="row"><h2 class="grow">任务</h2><span class="small hint">关闭浏览器不会丢失已保存的修改</span></div>
 <div id="jobs" class="empty">正在读取…</div></section>
 <div id="msg"></div><p class="small hint">首次导入后点“开始审查”。A/Enter 可用或保存，N 无病灶，R 重标；点轮廓内部选中后可拖动控制点。</p>
@@ -334,7 +334,10 @@ function msg(t){document.getElementById("msg").textContent=t||"";}
 async function refresh(){try{const d=await api("/api/jobs");const box=document.getElementById("jobs");box.replaceChildren();if(!d.jobs.length){box.textContent="还没有任务。先导入图片与同名 Labelme JSON。";box.className="empty";return;}box.className="";const table=document.createElement("table");table.innerHTML="<thead><tr><th>任务</th><th>图片</th><th>已判定</th><th>操作</th></tr></thead>";const tb=document.createElement("tbody");d.jobs.forEach(j=>{const tr=document.createElement("tr");[j.name,String(j.n_items),String(j.n_judged)].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});const td=document.createElement("td"),a=document.createElement("a"),ex=document.createElement("button");a.href="/review/"+encodeURIComponent(j.id)+"?token="+encodeURIComponent(token);a.textContent=j.has_images?"开始 / 继续审查":"待检查";ex.textContent="导出可用标注";ex.onclick=()=>exportJob(j.id);td.append(a,document.createTextNode(" · "),ex);tr.appendChild(td);tb.appendChild(tr);});table.appendChild(tb);box.appendChild(table);}catch(e){msg(e.message);}}
 async function action(path){msg("");document.getElementById("progress").textContent="请在系统弹窗中选择文件夹…";for(const b of document.querySelectorAll("button"))b.disabled=true;try{await api(path,{});await refresh();}catch(e){msg(e.message);}finally{document.getElementById("progress").textContent="";for(const b of document.querySelectorAll("button"))b.disabled=false;}}
 async function exportJob(id){msg("");try{const p=await api("/api/pick-export",{});if(!p.path)return;const d=await api("/api/export",{id,path:p.path});msg("已导出 "+d.n_exported+" 张（其中人工微调 "+d.n_edited+" 张）。导出位置：\n"+d.out_dir);}catch(e){msg(e.message);}}
-document.getElementById("import").onclick=()=>action("/api/import");document.getElementById("ws").onclick=()=>action("/api/workspace");refresh();
+async function modelStatus(){try{const d=await api("/api/model");document.getElementById("modelinfo").textContent=d.available?"已带定位器与 MedSAM2；CPU 也能运行，CUDA 可用时自动加速。":"当前是仅审查版：可以导入已有标注，但不能自动出草稿。";}catch(e){}}
+document.getElementById("import").onclick=()=>action("/api/import");document.getElementById("auto").onclick=()=>action("/api/auto");document.getElementById("ws").onclick=()=>action("/api/workspace");
+document.getElementById("check").onclick=async()=>{msg("");document.getElementById("progress").textContent="正在实际加载模型，首次可能需要几分钟…";for(const b of document.querySelectorAll("button"))b.disabled=true;try{const d=await api("/api/model-check",{});msg(d.message+" torch="+d.torch+"，device="+d.device+"，CUDA="+d.cuda_available);}catch(e){msg(e.message);}finally{document.getElementById("progress").textContent="";for(const b of document.querySelectorAll("button"))b.disabled=false;}};
+refresh();modelStatus();
 </script></body></html>'''
 
 
@@ -383,6 +386,9 @@ def make_server(workspace=None, port=0):
                 u, _ = auth
                 if u.path == "/":
                     self.body(200, PAGE, "text/html; charset=utf-8")
+                elif u.path == "/api/model":
+                    from . import auto_annotate
+                    self.reply(200, auto_annotate.model_status())
                 elif u.path == "/api/jobs":
                     jobs = list_jobs(app.workspace)
                     self.reply(200, {"jobs": [public_job(j, app.workspace) for j in jobs],
@@ -451,6 +457,29 @@ def make_server(workspace=None, port=0):
                     if picked:
                         app.workspace = init_workspace(Path(picked))
                     self.reply(200, {"cancelled": not bool(picked)})
+                elif u.path == "/api/auto":
+                    from . import auto_annotate
+                    if not auto_annotate.model_status()["available"]:
+                        raise ValueError("此包没有预标注模型；请使用完整预标注包，或导入已有标注。")
+                    picked = choose_folder()
+                    if not picked:
+                        self.reply(200, {"cancelled": True}); return
+                    # 源目录只读：软链接让现有流水线把输出落在任务工作区。
+                    source = Path(picked).expanduser().resolve()
+                    job_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
+                    job = {"id": job_id, "schema_version": SCHEMA_VERSION, "name": source.name[:100],
+                           "kind": "auto", "created_at": now(), "updated_at": now()}
+                    write_json(app.workspace / "jobs" / job_id / "job.json", job)
+                    config = read_json(app.workspace / "workspace.json", {})
+                    config.setdefault("jobs", []).append(job_id); config["current_job"] = job_id
+                    write_json(app.workspace / "workspace.json", config)
+                    log = auto_annotate.generate_drafts(source, app.workspace, job)
+                    job["auto_result"] = log; refresh_job(job, app.workspace); job["updated_at"] = now()
+                    write_json(app.workspace / "jobs" / job["id"] / "job.json", job)
+                    self.reply(200, {"job": public_job(job, app.workspace), **log})
+                elif u.path == "/api/model-check":
+                    from . import auto_annotate
+                    self.reply(200, auto_annotate.self_test())
                 elif u.path == "/api/pick-export":
                     self.reply(200, {"path": choose_folder()})
                 elif u.path == "/api/export":

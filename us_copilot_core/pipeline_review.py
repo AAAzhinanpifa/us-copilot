@@ -24,6 +24,7 @@ import cv2
 
 from . import folder_pipeline, labelme_io
 from .annotate import preannotate
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
 
 HUMAN_BOX_SOURCE = "human_box"
 MIN_BOX_SIDE = 8                      # 框的最短边（像素）；更小几乎一定是误拖
@@ -139,7 +140,7 @@ def save_human_box(report_path, measured: str, box, *, confirmed: bool,
                   if t.get("measured") == measured), None)
     if entry is None:
         raise ValueError("报告里没有这个两标记条目（只有 two_marks_pending 能拉框）")
-    img = cv2.imread(str(entry["clean_twin"]))
+    img = review_imread(str(entry["clean_twin"]))
     if img is None:
         raise FileNotFoundError(f"读不到孪生帧: {entry['clean_twin']}")
     h, w = img.shape[:2]
@@ -217,7 +218,7 @@ def add_detector_candidates(report_path, candidates_path=None) -> dict:
         if not isinstance(it, dict):
             raise ValueError("候选必须是对象")
         p = _candidate_image_path(report, it.get("image"))
-        img = cv2.imread(str(p))
+        img = review_imread(str(p))
         if img is None:
             raise ValueError(f"读不到候选图: {p.name}")
         h, w = img.shape[:2]
@@ -334,7 +335,7 @@ def review_unprompted(report_path, candidate_id, action, box=None, *, confirmed=
         c["machine_box"] = {"box": c["box"], "score": c.get("score"),
                             "source": MACHINE_CANDIDATE_SOURCE}
     elif action in ("edit_box", "confirm_box"):
-        img = cv2.imread(str(c["image"]))
+        img = review_imread(str(c["image"]))
         if img is None:
             raise FileNotFoundError(f"读不到候选图: {c['image']}")
         h, w = img.shape[:2]
@@ -490,7 +491,8 @@ def _segment_unprompted(d: Path, item: dict, box, label: str, report: dict) -> N
         item["state"] = "needs_final_review"
 
 
-def segment_two_marks(report_path, label: str, *, checkpoint, allow_external_write: bool = False) -> dict:
+def segment_two_marks(report_path, label: str, *, checkpoint, allow_external_write: bool = False,
+                      output_dir=None) -> dict:
     """两标记改机器出框（2026-11-24 规则 §3F）：endpoints 只作位置提示，
     由 localizer.predict_candidates 出 machine_box → MedSAM2 直接分割草稿。
 
@@ -555,7 +557,7 @@ def segment_two_marks(report_path, label: str, *, checkpoint, allow_external_wri
                             "n_candidates": len(cands)}
         try:
             r = preannotate(d, lesions=[{"label": label, "box": chosen["box"]}],
-                            image=target, require_reference=False)
+                            image=target, require_reference=False, output_dir=output_dir)
         except FileExistsError:
             t["skipped"] = "already_annotated"
             t["json_path"] = str(Path(target).with_suffix(".json"))
@@ -583,7 +585,8 @@ def segment_two_marks(report_path, label: str, *, checkpoint, allow_external_wri
             "n_needs_review": len(report.get("needs_review", []))}
 
 
-def segment_unprompted(report_path, label: str, *, allow_external_write: bool = False) -> dict:
+def segment_unprompted(report_path, label: str, *, allow_external_write: bool = False,
+                       output_dir=None) -> dict:
     """**主入口**：对所有 state=machine_candidate 的无提示候选，直接用机器框
     （item["box"]，来源 machine_box）在 item["image"] 上 preannotate 生成分割草稿。
 
@@ -622,7 +625,7 @@ def segment_unprompted(report_path, label: str, *, allow_external_write: bool = 
             continue
         try:
             r = preannotate(d, lesions=[{"label": label, "box": c["box"]} for c in items],
-                            image=image, require_reference=False)
+                            image=image, require_reference=False, output_dir=output_dir)
         except (ValueError, FileNotFoundError, IOError) as exc:
             for c in items:
                 report.setdefault("needs_review", []).append(

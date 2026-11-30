@@ -12,6 +12,8 @@ from . import infer, labelme_io
 from . import report as report_mod
 
 
+from .review_image_io import imread as review_imread, imwrite as review_imwrite
+
 class NoReferenceError(ValueError):
     """患者无参照图（n_ref=0）：按 Skill 前置检查必须停手问人，不能盲标。"""
 
@@ -57,7 +59,7 @@ def _check_lesions(lesions) -> list[dict]:
 
 def preannotate(patient_dir: str | Path, lesions: list[dict],
                 image: str | Path | None = None, overwrite: bool = False,
-                require_reference: bool = True) -> dict:
+                require_reference: bool = True, output_dir: str | Path | None = None) -> dict:
     """对单帧做预标注并落成 labelme JSON。
 
     lesions：[{"label": "mass", "box": [x1,y1,x2,y2]}, ...]，一个元素一个病灶。
@@ -80,11 +82,15 @@ def preannotate(patient_dir: str | Path, lesions: list[dict],
             raise NoReferenceError(f"{d.name} 无参照图（n_ref=0）。先确认报告标注形式，不要盲标。")
     lesions = _check_lesions(lesions)
     target = _resolve_image(d, image) if image else Path(rep["ref_images"][0])
-    out_json = target.with_suffix(".json")
+    # 可选输出工作区：原图保持只读，机器 JSON/基线/掩膜均写到 output_dir 同名镜像。
+    out_d = Path(output_dir).resolve() if output_dir is not None else d
+    out_d.mkdir(parents=True, exist_ok=True)
+    relative_image = target.relative_to(d) if target.is_relative_to(d) else Path(target.name)
+    out_json = out_d / relative_image.with_suffix(".json")
     if out_json.exists() and not overwrite:
         raise FileExistsError(f"{out_json} 已存在（可能含人工修正）；确认覆盖请传 overwrite=True")
 
-    img = cv2.imread(str(target))
+    img = review_imread(str(target))
     if img is None:
         raise FileNotFoundError(f"读不到图像: {target}")
     h, w = img.shape[:2]
@@ -94,10 +100,10 @@ def preannotate(patient_dir: str | Path, lesions: list[dict],
     boxes = [None if l["box"] is None else _check_box(l["box"], w, h, i)
              for i, l in enumerate(lesions)]
 
-    mask_paths = infer.predict_lesions(target, d, boxes)
+    mask_paths = infer.predict_lesions(target, out_d, boxes)
     polygons, labels, report_items, empty = [], [], [], []
     for i, (les, box, mp) in enumerate(zip(lesions, boxes, mask_paths)):
-        m = cv2.imread(mp, cv2.IMREAD_GRAYSCALE)
+        m = review_imread(mp, cv2.IMREAD_GRAYSCALE)
         if m is None:
             raise IOError(f"读不到掩膜: {mp}")
         poly, n_dropped = labelme_io.mask_to_polygon(m)
@@ -120,9 +126,26 @@ def preannotate(patient_dir: str | Path, lesions: list[dict],
               "lesions": report_items, "empty_lesions": empty}
     if not polygons:
         return {**result, "status": "empty_mask", "json_path": None}
-    json_path = labelme_io.save_annotation(
-        d, target, polygons, labels=labels, overwrite=overwrite, ai_baseline=True,
-        allowed_labels=labelme_io.LABELS)
+    if output_dir is None:
+        json_path = labelme_io.save_annotation(
+            out_d, out_d / relative_image, polygons, labels=labels, overwrite=overwrite,
+            ai_baseline=True, allowed_labels=labelme_io.LABELS)
+    else:
+        # 工作区输出：读取原图校验，但 JSON 与 _ai_original 只写 output_dir。
+        import json as _json
+        doc = {"version": "5.0.1", "flags": {},
+               "shapes": [{"label": lb, "points": p, "shape_type": "polygon",
+                           "group_id": None, "flags": {}} for lb, p in zip(labels, polygons)],
+               "imagePath": target.name, "imageData": None, "imageHeight": h, "imageWidth": w}
+        errors = labelme_io.validate_labelme(doc)
+        if errors:
+            raise ValueError("labelme 校验未通过，未写盘：" + "；".join(errors))
+        text = _json.dumps(doc, ensure_ascii=False, indent=2)
+        labelme_io.atomic_write_text(out_json, text)
+        baseline = out_d / labelme_io.AI_BASELINE_DIR
+        baseline.mkdir(exist_ok=True)
+        labelme_io.atomic_write_text(baseline / out_json.name, text)
+        json_path = str(out_json)
     return {**result, "status": "saved" if not empty else "partial", "json_path": json_path}
 
 
@@ -150,7 +173,7 @@ def suggest_frames(patient_dir: str | Path, ref_image: str | Path | None = None,
         if not refs:
             raise NoReferenceError(f"{d.name} 无参照图（n_ref=0）：没有可当模板的病灶帧。")
         ref = _resolve_image(d, ref_image) if ref_image else Path(refs[0])
-    img = cv2.imread(str(ref))
+    img = review_imread(str(ref))
     if img is None:
         raise IOError(f"读图失败: {ref}")
     h, w = img.shape[:2]

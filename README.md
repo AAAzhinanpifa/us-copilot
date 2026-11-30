@@ -129,6 +129,10 @@ py -3.12 packaging/windows/build_portable.py --zip
 
 也可在 GitHub 仓库 Actions 手动运行 **windows-portable-review**，下载构建并做过 Windows 冒烟验证的 ZIP。工作台也可在已有 Python 环境中启动：`python scripts/review_app.py`。工作区独立于仓库；Windows 默认在程序目录的 `workspace`，普通源码运行默认在系统用户数据目录。首期仅审查版，不包含从原始患者文件夹自动生成草稿。
 
+### Windows 预标注版（含授权模型）
+
+`packaging/windows/build_auto.py` 在审查版基础上打包定位器、MedSAM2 推理代码与两份已授权权重。支持在 macOS 上构建 Windows x64 包；默认使用 PyPI 的 Windows CPU 轮子，目标机无需 CUDA。模型加载由工作台「模型自检」验证；自动出草稿调用 `folder_pipeline` / `localizer` / `pipeline_review`，机器 JSON、掩膜与 `_ai_original` 全部写任务工作区，源患者目录只读。权重不进入 git，发布通过 GitHub Release 附件分发，禁止将权重提交到公开仓库。
+
 ## 回归测试
 
 ```bash
