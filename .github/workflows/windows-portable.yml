@@ -54,7 +54,10 @@ jobs:
           Copy-Item -Recurse 'dist/US-Copilot-Windows' $target
           $stdout = Join-Path $env:RUNNER_TEMP 'portable-out.log'
           $stderr = Join-Path $env:RUNNER_TEMP 'portable-err.log'
-          $p = Start-Process -FilePath (Join-Path $target 'runtime/python.exe') -ArgumentList @((Join-Path $target 'app/scripts/review_app.py'), '--no-browser') -WorkingDirectory $target -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+          $exe = Join-Path $target 'runtime/python.exe'
+          $script = Join-Path $target 'app/scripts/review_app.py'
+          # 路径含空格，Start-Process 的 ArgumentList 必须显式加引号
+          $p = Start-Process -FilePath $exe -ArgumentList @(('"' + $script + '"'), '--no-browser') -WorkingDirectory $target -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
           $url = $null
           for ($i = 0; $i -lt 60 -and -not $url; $i++) {
             Start-Sleep -Milliseconds 500
