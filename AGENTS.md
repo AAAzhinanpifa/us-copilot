@@ -476,3 +476,5 @@ US-Copilot（超声标注副驾驶）：以患者报告 caliper 框为 box promp
 - 2026-11-25（Cursor，只改文档）：对齐互相矛盾的旧口径。无孪生不再写“整组放弃”；两标记写明规格是定位器出框、代码仍是人拉框；对角线框和固定比例扩框标作废；路线 B、产品形态旧规格、立项文档、README、Skill 都改成指向规则文档。未改业务代码。
 - 2026-11-26（pipeline-dev）：P4/P5/P6 落地（§4.17）——两标记 `segment_two_marks` 定位器机器出框（严禁对角线组框）、非超声闸门 `non_ultrasound_screen` 接入 run_folder A 步前（报告 excluded_non_ultrasound）、轮廓等弧长抽稀固化到 preannotate 出口（约 20 点，基线同步）。新增 15 项合成测试，全量 322 passed + 3 skipped + 164 subtests 全绿。未 commit，待 lead 统一检查。
 - 2026-11-26（pipeline-dev）：按用户新定稿撤销 P5 非超声自动排除（误杀证据：P204 20211027140307444 全图暗 0.7201/中央区暗 0.373、21 张疑似误杀），改 `non_ultrasound_hint` 只提示 + 终审 `delete_draft` 一键移入 `_deleted_drafts_<日期>/` 隔离（§4.18）；更新 P5 测试并新增 4 项删除测试，全量 326 passed + 3 skipped + 164 subtests 全绿。未 commit。
+
+- 2026-11-30（Codex）：Windows 预标注构建补齐 MedSAM2 的 `efficient_track_anything` 本地源码与必需文件硬校验，新增合成 ZIP 回归测试。重建 ZIP 哈希与 Windows 真机待复验事项见 `docs/Windows预标注版_师兄交付与自检报错交接.md`。

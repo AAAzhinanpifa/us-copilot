@@ -128,12 +128,16 @@ def main():
         shutil.copy2(ROOT / "us_copilot_core" / name, app / "us_copilot_core" / name)
     for name in ("review_app.py", "review_gallery.py"):
         shutil.copy2(ROOT / "scripts" / name, app / "scripts" / name)
-    # 仅推理所需 sam2 源码/配置/权重；不携带训练脚本、数据、notebook 或测试输出。
+    # 仅复制推理所需源码、配置和权重。
     model_out = app / "models" / "MedSAM2"
     model_out.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(medsam2 / "sam2", model_out / "sam2",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
-                    dirs_exist_ok=True)
+    for package in ("sam2", "efficient_track_anything"):
+        shutil.copytree(medsam2 / package, model_out / package,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
+                        dirs_exist_ok=True)
+    required = Path("efficient_track_anything/modeling/efficienttam_utils.py")
+    if not (model_out / required).is_file():
+        raise RuntimeError(f"预标注包缺少 {required.as_posix()}")
     (model_out / "checkpoints").mkdir(parents=True, exist_ok=True)
     shutil.copy2(checkpoint, model_out / "checkpoints" / checkpoint.name)
     for name in ("LICENSE", "README.md"):

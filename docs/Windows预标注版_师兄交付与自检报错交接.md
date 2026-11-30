@@ -28,6 +28,7 @@
 ### 2.2 方案 B：Windows 预标注版（当前主交付）
 
 - 产物：`dist/US-Copilot-Windows-Auto.zip`，约 520 MB。
+- 新 ZIP SHA-256：`acf74f7ef64dca64af50139bc8d191b7ab486edee15cbb306260039054e31b76`。
 - Release：`v0.2.0-auto`，资产名 `US-Copilot-Windows-Auto.zip`。
 - 下载：<https://github.com/AAAzhinanpifa/us-copilot/releases/download/v0.2.0-auto/US-Copilot-Windows-Auto.zip>
 - 构建器：`packaging/windows/build_auto.py`。
@@ -43,7 +44,7 @@
 | `e317eb6` | Windows 预标注包可在本机 macOS 构建；修复 antlr4 4.9.3 只有 sdist 导致 hydra 解析失败；`iopath==0.1.9`；原地覆盖构建；敏感文件扫描排除第三方 runtime |
 | `b818589` | 修复无孪生候选图读到不存在的 `work/input`；修复仅审查版模型入口；构建时拒绝非空 `workspace`，防止旧判定数据被打包 |
 
-当前 `main` HEAD：`b818589`。GPT 接手前请先 `git pull --ff-only origin main`，不要基于旧快照 `e317eb6` 判断。
+本次修复基于交接提交 `b1ce9ec`。
 
 ### 2.4 已做验证
 
@@ -198,9 +199,17 @@ if not required.is_file():
 6. 改完后给我 diff 摘要和提交 hash。
 ```
 
-## 6. 当前交付状态结论
+## 6. 修复前的交付状态
 
-- 当前 Release `v0.2.0-auto` 的资产 **存在模型自检失败问题**，不能当作最终可用版本继续转发。
+- 修复前 Release `v0.2.0-auto` 的旧资产 **存在模型自检失败问题**，不能当作最终可用版本继续转发。
 - 师兄看到的报错不是权重问题，也不是 Python/CUDA 安装问题，是打包漏了本地源码依赖。
 - 仓库代码本身在 macOS 真模型环境下能跑通；问题在 Windows 包的构建白名单。
 - 修复、重建、真机自检通过后，才能把这个包作为最终交付版。
+
+## 7. 修复与重新交付
+
+- Windows 构建器把 `sam2/` 和 `efficient_track_anything/` 一起复制到 `app/models/MedSAM2/`，跳过缓存文件。缺少 `efficient_track_anything/modeling/efficienttam_utils.py` 时构建立即失败。
+- 回归测试用合成构建输入验证 ZIP 中含所需源码，并验证缺少该文件时构建失败。
+- 修复后全量 pytest：379 passed，3 skipped，164 subtests passed。
+- 已在 macOS 重建 Windows x64 ZIP，校验归档完整性、目标文件与本地源码一致、包内工作区为空。
+- Windows 真机待复验。完整解压新包后双击 `Start-US-Copilot.bat`，先点「模型自检」，再用测试图验证「自动出草稿」进入终审。
