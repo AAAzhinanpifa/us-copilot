@@ -2,6 +2,18 @@ name: windows-portable-review
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-portable.yml'
+      - 'packaging/windows/**'
+      - 'scripts/review_app.py'
+      - 'scripts/review_gallery.py'
+      - 'us_copilot_core/review_app.py'
+      - 'us_copilot_core/review_shapes.py'
+      - 'us_copilot_core/labelme_io.py'
+      - 'tests/test_review_app.py'
+      - 'tests/test_review_gallery.py'
 
 permissions:
   contents: read
