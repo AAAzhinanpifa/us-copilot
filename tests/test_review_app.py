@@ -135,11 +135,11 @@ class PortableReviewTests(unittest.TestCase):
         self.assertEqual((out / "keep.txt").read_text(), "keep")
 
     def test_launcher_and_build_script_are_windows_portable(self):
-        bat = (ROOT / "packaging/windows/Start-US-Copilot.bat").read_text()
+        bat = (ROOT / "packaging/windows/Start-US-Copilot.bat").read_text(encoding="utf-8")
         self.assertIn("runtime\\python.exe", bat)
         self.assertIn("%~dp0workspace", bat)
         self.assertNotIn("/Users/", bat)
-        builder = (ROOT / "packaging/windows/build_portable.py").read_text()
+        builder = (ROOT / "packaging/windows/build_portable.py").read_text(encoding="utf-8")
         self.assertIn("opencv-python-headless", builder)
         self.assertIn("python-{PYTHON_VERSION}-embed-amd64.zip", builder)
         self.assertNotIn("torch", builder)
