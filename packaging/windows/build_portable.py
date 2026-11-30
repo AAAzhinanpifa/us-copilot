@@ -90,7 +90,7 @@ def main():
         "5. 导出时请选择一个新的空文件夹。\n"
         "6. 关闭黑色命令行窗口即退出本机服务。\n\n"
         "本版不含机器预标注模型，不需要 NVIDIA 驱动或 CUDA。\n"
-        "请仅在本机使用；不要把本机服务开放到局域网或公网。\n", encoding="utf-8")
+        "请仅在本机使用；不要把本机服务开放到局域网或公网。\n", encoding="utf-8-sig")
     (output / "workspace").mkdir()
     subprocess.check_call([str(runtime / "python.exe"), "-c",
                            "import sys,json,cv2,numpy; sys.path.insert(0,'../app'); "

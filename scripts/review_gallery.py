@@ -1208,6 +1208,11 @@ def make_server(report_root, verdicts_path, cache_root, port: int = 8768, sandbo
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report-root", type=Path, default=DEFAULT_REPORT_ROOT)
     parser.add_argument("--verdicts", type=Path, default=DEFAULT_VERDICTS)
@@ -1218,13 +1223,14 @@ def main():
     args = parser.parse_args()
     count = {}
     items = collect_items(args.report_root, count_out=count)
-    print(f"共 {len(items)} 张待审（按图去重）；已排除白底图 {count['n_excluded_bright']} 张"
-          "（文字报告截图，未删原图/草稿）；判定库：" + str(args.verdicts), flush=True)
+    print(f"{len(items)} images pending (deduplicated); "
+          f"{count['n_excluded_bright']} bright text-report screenshots excluded; "
+          f"verdicts: {args.verdicts}", flush=True)
     server, url = make_server(args.report_root, args.verdicts, args.cache_root, args.port,
                               sandbox_root=args.sandbox)
     print(url, flush=True)
-    print("A/Enter 可用(改过即保存) / N 无病灶 / R 抛弃重标 / S 不确定 / D 不可用 / ← 上一张 / U 撤销；Ctrl+C 结束。"
-          "真实影像只在本机，不上传。", flush=True)
+    print("A/Enter accept / N no-lesion / R redraw / S unsure / D reject / ArrowLeft prev / U undo; "
+          "Ctrl+C to quit. Images stay on this computer.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

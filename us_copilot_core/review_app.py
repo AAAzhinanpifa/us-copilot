@@ -228,7 +228,7 @@ def choose_folder(initial=None) -> str | None:
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
             "Add-Type -AssemblyName System.Windows.Forms\n"
             "$d = New-Object System.Windows.Forms.FolderBrowserDialog\n"
-            "$d.Description = '选择文件夹（只读导入，不修改原图）'\n"
+            "$d.Description = 'Select a folder (read-only import)'\n"
             "$d.ShowNewFolderButton = $false\n"
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) "
             "{ [Console]::Out.Write($d.SelectedPath) }\n"
@@ -477,7 +477,7 @@ def main():
     server, url = make_server(args.workspace, args.port)
     try:
         print(url, flush=True)
-        print("US-Copilot 审查版已启动。关闭此窗口即可退出；已保存的修改不会丢失。", flush=True)
+        print("US-Copilot portable review started. Close this window to exit; saved edits are kept.", flush=True)
         if not args.no_browser:
             threading.Timer(0.4, lambda: webbrowser.open(url)).start()
         server.serve_forever()
