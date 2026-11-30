@@ -141,7 +141,9 @@ class PortableReviewTests(unittest.TestCase):
         self.assertNotIn("/Users/", bat)
         builder = (ROOT / "packaging/windows/build_portable.py").read_text(encoding="utf-8")
         self.assertIn("opencv-python-headless", builder)
-        self.assertIn("python-{PYTHON_VERSION}-amd64.exe", builder)
+        self.assertIn("python-{PYTHON_VERSION}-embed-amd64.zip", builder)
+        portable = (ROOT / "us_copilot_core/review_app.py").read_text(encoding="utf-8")
+        self.assertIn("FolderBrowserDialog", portable)   # Windows 不依赖 Tk
         self.assertNotIn("torch", builder)
 
 

@@ -10,6 +10,7 @@ import html
 import json
 import os
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -220,7 +221,26 @@ def review_page(job_id: str, token: str) -> str:
 
 
 def choose_folder(initial=None) -> str | None:
-    """Windows/Mac/Linux 都用 Tk 原生目录选择框，避免 AppleScript 和 Shell 依赖。"""
+    """Windows 用系统文件夹对话框，其他平台用 Tk；都不需要命令行的路径输入。"""
+    if sys.platform == "win32":
+        # PowerShell 的 FolderBrowserDialog 是 Windows 自带组件；输出设为 UTF-8，兼容中文路径。
+        script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+            "Add-Type -AssemblyName System.Windows.Forms\n"
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog\n"
+            "$d.Description = '选择文件夹（只读导入，不修改原图）'\n"
+            "$d.ShowNewFolderButton = $false\n"
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) "
+            "{ [Console]::Out.Write($d.SelectedPath) }\n"
+        )
+        try:
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-STA", "-Command", script],
+                stderr=subprocess.DEVNULL, timeout=300)
+            picked = out.decode("utf-8", errors="replace").strip()
+            return picked or None
+        except (OSError, subprocess.SubprocessError):
+            return None
     import tkinter as tk
     from tkinter import filedialog
     root = tk.Tk()

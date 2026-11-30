@@ -4,7 +4,7 @@
     py -3.12 packaging/windows/build_portable.py --output dist/US-Copilot-Windows --zip
 
 生成的目录可整体压缩为 zip；用户解压后双击 Start-US-Copilot.bat。
-首次打包需联网下载官方 Python 运行时、pip 和 wheel，之后可用 --cache 复用。
+首次打包需联网下载官方 embeddable Python、pip 和 wheel，之后可用 --cache 复用。
 """
 import argparse
 import json
@@ -50,33 +50,10 @@ def main():
     app = output / "app"
     runtime.mkdir(parents=True)
     app.mkdir()
-    archive = download(f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-amd64.exe",
-                       args.cache / "python-installer.exe")
-    # 官方 /layout 只产生 MSI 载荷，不是 Python 安装目录。展开 release MSI，
-    # 按标准 CPython 布局组装；不要在机器上安装 Python 或修改注册表。
-    layout = args.cache / "python-layout"
-    payload = args.cache / "python-payload"
-    if not (layout / "python.exe").is_file():
-        subprocess.check_call([str(archive), "/quiet", "/layout", str(payload)], timeout=300)
-        for package in ("core", "exe", "lib", "tcltk"):
-            msi = payload / f"{package}.msi"
-            if not msi.is_file():
-                raise RuntimeError("Missing official Python MSI: " + str(msi))
-            destination = args.cache / "msi" / package
-            subprocess.check_call(["msiexec", "/a", str(msi), "/qn",
-                                   "TARGETDIR=" + str(destination)], timeout=300)
-            candidates = [p for p in destination.rglob("python.exe")]
-            if package == "exe":
-                if len(candidates) != 1:
-                    raise RuntimeError("Cannot locate python.exe in exe.msi")
-                python_root = candidates[0].parent
-                shutil.copytree(python_root, layout, dirs_exist_ok=True)
-            else:
-                matches = [p for p in destination.rglob("python.exe")]
-                if len(matches) != 1:
-                    raise RuntimeError("Cannot locate CPython root in " + package + ".msi")
-                shutil.copytree(matches[0].parent, layout, dirs_exist_ok=True)
-    shutil.copytree(layout, runtime, dirs_exist_ok=True)
+    archive = download(PYTHON_URL, args.cache / "python-embed.zip")
+    # 官方 embeddable Python 足够跑审查版；目录选择框由 Windows PowerShell 提供，不需要 Tk/MSI。
+    with zipfile.ZipFile(archive) as zf:
+        zf.extractall(runtime)
     for pth in runtime.glob("python*._pth"):
         lines = [line for line in pth.read_text(encoding="utf-8").splitlines()
                  if not line.strip().startswith("#")]
@@ -94,8 +71,6 @@ def main():
     subprocess.check_call([str(runtime / "python.exe"), "-m", "pip", "install", "--no-index",
                            "--find-links", str(wheel), "--no-compile",
                            "numpy", "opencv-python-headless"])
-    if not (runtime / "DLLs" / "_tkinter.pyd").is_file() or not (runtime / "Lib" / "tkinter").is_dir():
-        raise RuntimeError("Portable Python is missing tkinter; folder picker cannot work.")
     # 白名单：审查版只携带必要模块，不复制整个脚本目录或任何数据/模型目录。
     (app / "scripts").mkdir()
     (app / "us_copilot_core").mkdir()
@@ -118,7 +93,7 @@ def main():
         "请仅在本机使用；不要把本机服务开放到局域网或公网。\n", encoding="utf-8")
     (output / "workspace").mkdir()
     subprocess.check_call([str(runtime / "python.exe"), "-c",
-                           "import sys,json,cv2,numpy,tkinter; sys.path.insert(0,'../app'); "
+                           "import sys,json,cv2,numpy; sys.path.insert(0,'../app'); "
                            "import us_copilot_core.review_app; print('self-check OK')"],
                           cwd=output)
     forbidden = [p for p in output.rglob("*") if p.suffix.lower() in
