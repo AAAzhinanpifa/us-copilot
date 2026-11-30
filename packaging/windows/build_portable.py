@@ -26,7 +26,7 @@ APP_DIRS = ("us_copilot_core", "scripts")
 def download(url: str, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not destination.exists():
-        print("下载", url, flush=True)
+        print("Downloading", url, flush=True)
         with urllib.request.urlopen(url, timeout=120) as response:
             destination.write_bytes(response.read())
     return destination
@@ -122,10 +122,10 @@ def main():
         "edition": "portable-review", "platform": "windows-amd64",
         "python": PYTHON_VERSION, "includes_model": False,
         "includes_patient_data": False}, indent=2), encoding="utf-8")
-    print("已生成", output)
+    print("Built", output)
     if args.zip:
         archive_path = shutil.make_archive(str(output), "zip", output.parent, output.name)
-        print("已生成", archive_path)
+        print("Built", archive_path)
 
 
 if __name__ == "__main__":
