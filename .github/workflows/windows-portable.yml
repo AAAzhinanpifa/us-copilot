@@ -45,7 +45,8 @@ jobs:
         run: |
           Get-ChildItem 'dist/US-Copilot-Windows/runtime' | Select-Object -First 12 Name
           if (-not (Test-Path 'dist/US-Copilot-Windows/runtime/python.exe')) { throw 'Missing python.exe' }
-          if (-not (Test-Path 'dist/US-Copilot-Windows/runtime/Lib/tkinter')) { throw 'Missing tkinter' }
+          & 'dist/US-Copilot-Windows/runtime/python.exe' -c "import sys; sys.path.insert(0, 'dist/US-Copilot-Windows/app'); import cv2, numpy, us_copilot_core.review_app; print('runtime OK')"
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime self-check failed' }
       - name: Smoke test from a path containing spaces and Chinese
         shell: pwsh
         run: |
