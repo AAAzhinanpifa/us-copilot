@@ -153,7 +153,10 @@ def main():
         "不含患者影像、报告或训练记录。MedSAM2 采用 Apache 2.0，许可证随包。\n"
         "如后续自行升级 CUDA 版 PyTorch，本机后端会自动使用 NVIDIA GPU。\n",
         encoding="utf-8-sig")
-    (output / "workspace").mkdir(parents=True, exist_ok=True)
+    workspace = output / "workspace"
+    if workspace.exists() and any(workspace.iterdir()):
+        raise RuntimeError("构建目录 workspace 非空，请先人工核对旧判定数据后再构建。")
+    workspace.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         subprocess.check_call([str(runtime / "python.exe"), "-c",
                                "import sys; sys.path.insert(0,'../app'); import torch, cv2, numpy; "

@@ -334,7 +334,7 @@ function msg(t){document.getElementById("msg").textContent=t||"";}
 async function refresh(){try{const d=await api("/api/jobs");const box=document.getElementById("jobs");box.replaceChildren();if(!d.jobs.length){box.textContent="还没有任务。先导入图片与同名 Labelme JSON。";box.className="empty";return;}box.className="";const table=document.createElement("table");table.innerHTML="<thead><tr><th>任务</th><th>图片</th><th>已判定</th><th>操作</th></tr></thead>";const tb=document.createElement("tbody");d.jobs.forEach(j=>{const tr=document.createElement("tr");[j.name,String(j.n_items),String(j.n_judged)].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});const td=document.createElement("td"),a=document.createElement("a"),ex=document.createElement("button");a.href="/review/"+encodeURIComponent(j.id)+"?token="+encodeURIComponent(token);a.textContent=j.has_images?"开始 / 继续审查":"待检查";ex.textContent="导出可用标注";ex.onclick=()=>exportJob(j.id);td.append(a,document.createTextNode(" · "),ex);tr.appendChild(td);tb.appendChild(tr);});table.appendChild(tb);box.appendChild(table);}catch(e){msg(e.message);}}
 async function action(path){msg("");document.getElementById("progress").textContent=path==="/api/auto"?"选择文件夹后将自动定位与分割，首次可能数分钟，请耐心等待…":"请在系统弹窗中选择文件夹…";for(const b of document.querySelectorAll("button"))b.disabled=true;try{const d=await api(path,{});await refresh();if(d.n_unprompted!==undefined)msg("草稿已生成：无提示 "+d.n_unprompted+"，四标记 "+d.n_four_marks+"，两标记 "+d.n_two_marks+"；请点“开始 / 继续审查”。");}catch(e){msg(e.message);}finally{document.getElementById("progress").textContent="";for(const b of document.querySelectorAll("button"))b.disabled=false;}}
 async function exportJob(id){msg("");try{const p=await api("/api/pick-export",{});if(!p.path)return;const d=await api("/api/export",{id,path:p.path});msg("已导出 "+d.n_exported+" 张（其中人工微调 "+d.n_edited+" 张）。导出位置：\n"+d.out_dir);}catch(e){msg(e.message);}}
-async function modelStatus(){try{const d=await api("/api/model");document.getElementById("modelinfo").textContent=d.available?"已带定位器与 MedSAM2；CPU 也能运行，CUDA 可用时自动加速。":"当前是仅审查版：可以导入已有标注，但不能自动出草稿。";}catch(e){}}
+async function modelStatus(){try{const d=await api("/api/model");const has=!!d.available;for(const id of ["auto","check"]){document.getElementById(id).style.display=has?"":"none";}document.getElementById("modelinfo").textContent=has?"已带定位器与 MedSAM2；CPU 也能运行，CUDA 可用时自动加速。":"当前是仅审查版：可以导入已有标注，但不能自动出草稿。";}catch(e){}}
 document.getElementById("import").onclick=()=>action("/api/import");document.getElementById("auto").onclick=()=>action("/api/auto");document.getElementById("ws").onclick=()=>action("/api/workspace");
 document.getElementById("check").onclick=async()=>{msg("");document.getElementById("progress").textContent="正在实际加载模型，首次可能需要几分钟…";for(const b of document.querySelectorAll("button"))b.disabled=true;try{const d=await api("/api/model-check",{});msg(d.message+" torch="+d.torch+"，device="+d.device+"，CUDA="+d.cuda_available);}catch(e){msg(e.message);}finally{document.getElementById("progress").textContent="";for(const b of document.querySelectorAll("button"))b.disabled=false;}};
 refresh();modelStatus();
@@ -387,8 +387,12 @@ def make_server(workspace=None, port=0):
                 if u.path == "/":
                     self.body(200, PAGE, "text/html; charset=utf-8")
                 elif u.path == "/api/model":
-                    from . import auto_annotate
-                    self.reply(200, auto_annotate.model_status())
+                    try:
+                        from . import auto_annotate
+                        self.reply(200, auto_annotate.model_status())
+                    except ImportError:
+                        self.reply(200, {"available": False, "mode": "review-only",
+                                         "message": "此包不含预标注模型"})
                 elif u.path == "/api/jobs":
                     jobs = list_jobs(app.workspace)
                     self.reply(200, {"jobs": [public_job(j, app.workspace) for j in jobs],
@@ -478,8 +482,11 @@ def make_server(workspace=None, port=0):
                     write_json(app.workspace / "jobs" / job["id"] / "job.json", job)
                     self.reply(200, {"job": public_job(job, app.workspace), **log})
                 elif u.path == "/api/model-check":
-                    from . import auto_annotate
-                    self.reply(200, auto_annotate.self_test())
+                    try:
+                        from . import auto_annotate
+                        self.reply(200, auto_annotate.self_test())
+                    except ImportError:
+                        raise ValueError("此包不含预标注模型，无法做模型自检。")
                 elif u.path == "/api/pick-export":
                     self.reply(200, {"path": choose_folder()})
                 elif u.path == "/api/export":

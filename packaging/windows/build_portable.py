@@ -74,7 +74,8 @@ def main():
     # 白名单：审查版只携带必要模块，不复制整个脚本目录或任何数据/模型目录。
     (app / "scripts").mkdir()
     (app / "us_copilot_core").mkdir()
-    for name in ("__init__.py", "labelme_io.py", "review_shapes.py", "review_app.py", "review_image_io.py"):
+    for name in ("__init__.py", "labelme_io.py", "review_shapes.py", "review_app.py", "review_image_io.py",
+                 "auto_annotate.py"):
         shutil.copy2(ROOT / "us_copilot_core" / name, app / "us_copilot_core" / name)
     for name in ("review_app.py", "review_gallery.py"):
         shutil.copy2(ROOT / "scripts" / name, app / "scripts" / name)

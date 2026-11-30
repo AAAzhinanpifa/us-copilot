@@ -142,8 +142,10 @@ class PortableReviewTests(unittest.TestCase):
         builder = (ROOT / "packaging/windows/build_portable.py").read_text(encoding="utf-8")
         self.assertIn("opencv-python-headless", builder)
         self.assertIn("python-{PYTHON_VERSION}-embed-amd64.zip", builder)
+        self.assertIn('"auto_annotate.py"', builder)  # 仅审查版也要能回答模型状态
         portable = (ROOT / "us_copilot_core/review_app.py").read_text(encoding="utf-8")
         self.assertIn("FolderBrowserDialog", portable)   # Windows 不依赖 Tk
+        self.assertIn('style.display=has?"":"none"', portable)  # 无模型时隐藏模型按钮
         self.assertNotIn("torch", builder)
 
 

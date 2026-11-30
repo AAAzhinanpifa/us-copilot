@@ -67,12 +67,7 @@ def self_test() -> dict:
 
 
 def generate_drafts(source: Path, workspace: Path, job: dict, checkpoint=None) -> dict:
-    """从原始患者文件夹生成机器草稿；源目录全程只读。
-
-    在 job 内建一个 work/ 软链接指向源目录，沿用现有流水线 source_dir 规则，
-    但使所有 JSON/_predictions 写入 job 工作区而不是患者原件。
-    """
-    from . import folder_pipeline, localizer, pipeline_review, review_app
+    """从原始患者文件夹生成机器草稿；源目录只读，输出显式写工作区。"""
     source = Path(source).expanduser().resolve()
     if not source.is_dir():
         raise FileNotFoundError("请选择包含超声图片的患者文件夹。")
@@ -81,15 +76,9 @@ def generate_drafts(source: Path, workspace: Path, job: dict, checkpoint=None) -
         raise FileNotFoundError("缺少预标注模型；请使用完整预标注包。")
     if not checkpoint.is_file():
         raise FileNotFoundError("缺少定位器权重。")
+    # 放在模型检查之后：仅审查版没有这些流水线模块时，先给出明确的缺模型提示。
+    from . import folder_pipeline, localizer, pipeline_review, review_app
     root = review_app.job_dir(workspace, job["id"])
-    work = root / "work"
-    work.mkdir(exist_ok=True)
-    alias = work / "input"
-    if alias.exists() or alias.is_symlink():
-        if alias.is_symlink() or alias.is_file():
-            alias.unlink()
-        else:
-            raise ValueError("任务里已有 input 目录，请先检查，避免覆盖。")
     report_dir = root / "report" / "P0001"
     report_dir.mkdir(parents=True, exist_ok=True)
     # 核心输出目录参数保证原图、原 JSON、基线与掩膜均不写回患者原件。
@@ -104,7 +93,7 @@ def generate_drafts(source: Path, workspace: Path, job: dict, checkpoint=None) -
         atomic_write_text(rp, json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
         candidates = []
         for c in report.get("no_twin", []):
-            image = alias / Path(c).name
+            image = source / Path(c).name
             found = localizer.predict_candidates(image, checkpoint, roi=next(
                 (x.get("roi") for x in report.get("roi", []) if x.get("image") == Path(c).name), None))
             for j, candidate in enumerate(found):
@@ -120,8 +109,6 @@ def generate_drafts(source: Path, workspace: Path, job: dict, checkpoint=None) -
                 "n_four_marks": len(report.get("four_marks_drafts", [])),
                 "n_two_marks": len(report.get("two_marks_pending", []))}
     finally:
-        if alias.is_symlink():
-            alias.unlink()
         if previous is None:
             os.environ.pop("US_BACKEND", None)
         else:

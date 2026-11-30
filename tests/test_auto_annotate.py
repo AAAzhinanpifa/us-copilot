@@ -59,7 +59,14 @@ class AutoAnnotateTests(unittest.TestCase):
             return doc
 
         run_folder.side_effect = fake_pipeline
-        predict.return_value = [{"box": [30, 40, 160, 150], "score": 0.5, "source": "machine_box"}]
+
+        def fake_predict(image, checkpoint, *, roi=None, **kw):
+            p = Path(image)
+            self.assertTrue(p.is_file(), f"定位器读不到候选图: {p}")
+            self.assertEqual(p.parent.resolve(), self.source.resolve())
+            return [{"box": [30, 40, 160, 150], "score": 0.5, "source": "machine_box"}]
+
+        predict.side_effect = fake_predict
         old = os.environ.get("US_BACKEND")
         auto_annotate.generate_drafts(self.source, self.root / "workspace", self.meta,
                                       checkpoint=ROOT / "models" / "MedSAM2" / "checkpoints" / "MedSAM2_2411.pt")
