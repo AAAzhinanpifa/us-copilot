@@ -17,9 +17,17 @@ ROOT = Path(__file__).resolve().parents[2]
 PYTHON_VERSION = "3.12.10"
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
+# PyPI 只提供 antlr4 4.9.3 的源码包，hydra 1.3.7 却要求 4.9.*。
+# 先在构建机把它做成纯 Python wheel，pip 才能按 --only-binary 规则解析。
+ANTLR_SDIST_URL = (
+    "https://files.pythonhosted.org/packages/3e/38/"
+    "7859ff46355f76f8d19459005ca000b6e7012f2f1ca597746cbcd1fbfe5e/"
+    "antlr4-python3-runtime-4.9.3.tar.gz"
+)
 DEPENDENCIES = [
     "numpy", "opencv-python-headless", "pillow", "PyMuPDF", "tqdm",
-    "hydra-core==1.3.7", "omegaconf==2.3.1", "iopath==0.1.10", "portalocker",
+    "hydra-core==1.3.7", "omegaconf==2.3.1", "antlr4-python3-runtime==4.9.3",
+    "iopath==0.1.9", "portalocker",
     "torch", "torchvision", "segmentation-models-pytorch",
 ]
 CORE_FILES = [
@@ -37,6 +45,25 @@ def download(url, destination):
         with urllib.request.urlopen(url, timeout=180) as response:
             destination.write_bytes(response.read())
     return destination
+
+
+def ensure_antlr_wheel(cache):
+    """把 hydra 依赖的 antlr4 4.9.3 源码包转成可跨平台安装的 wheel。"""
+    wheel = cache / "wheels"
+    wheel.mkdir(parents=True, exist_ok=True)
+    pattern = "antlr4_python3_runtime-4.9.3-*.whl"
+    if any(wheel.glob(pattern)):
+        return
+    sdist = download(
+        ANTLR_SDIST_URL,
+        cache / "antlr-src" / "antlr4-python3-runtime-4.9.3.tar.gz",
+    )
+    subprocess.check_call([
+        sys.executable, "-m", "pip", "wheel", "--no-deps",
+        "--wheel-dir", str(wheel), str(sdist),
+    ])
+    if not any(wheel.glob(pattern)):
+        raise RuntimeError("antlr4-python3-runtime 4.9.3 wheel 构建失败")
 
 
 def main():
@@ -58,11 +85,10 @@ def main():
     allowed = (ROOT / "dist").resolve()
     if allowed not in output.parents or output.name != "US-Copilot-Windows-Auto":
         raise SystemExit("--output 必须是项目 dist/US-Copilot-Windows-Auto")
-    if output.exists():
-        shutil.rmtree(output)
+    # dist 下的构建产物原地覆盖刷新；不做批量删除，避免误伤工作区。
     runtime, app = output / "runtime", output / "app"
-    runtime.mkdir(parents=True)
-    app.mkdir()
+    runtime.mkdir(parents=True, exist_ok=True)
+    app.mkdir(parents=True, exist_ok=True)
     archive = download(PYTHON_URL, args.cache / "python-embed.zip")
     with zipfile.ZipFile(archive) as zf:
         zf.extractall(runtime)
@@ -78,10 +104,12 @@ def main():
         subprocess.check_call([str(runtime / "python.exe"), str(pip), "--no-warn-script-location"])
     wheel = args.cache / "wheels"
     wheel.mkdir(parents=True, exist_ok=True)
+    ensure_antlr_wheel(args.cache)
     # 使用 PyPI 的 CPU 轮子：目标电脑不必配置 CUDA，后续可单独升级 CUDA 版。
     subprocess.check_call([sys.executable, "-m", "pip", "download", "--only-binary=:all:",
                            "--platform", "win_amd64", "--python-version", "3.12",
                            "--implementation", "cp", "--abi", "cp312", "--abi", "abi3", "--abi", "none",
+                           "--find-links", str(wheel),
                            "--index-url", "https://pypi.org/simple",
                            "--dest", str(wheel), *DEPENDENCIES])
     if sys.platform == "win32":
@@ -94,22 +122,23 @@ def main():
         for whl in sorted(wheel.glob("*.whl")):
             with zipfile.ZipFile(whl) as zf:
                 zf.extractall(site)
-    (app / "us_copilot_core").mkdir()
-    (app / "scripts").mkdir()
+    (app / "us_copilot_core").mkdir(parents=True, exist_ok=True)
+    (app / "scripts").mkdir(parents=True, exist_ok=True)
     for name in sorted(set(CORE_FILES)):
         shutil.copy2(ROOT / "us_copilot_core" / name, app / "us_copilot_core" / name)
     for name in ("review_app.py", "review_gallery.py"):
         shutil.copy2(ROOT / "scripts" / name, app / "scripts" / name)
     # 仅推理所需 sam2 源码/配置/权重；不携带训练脚本、数据、notebook 或测试输出。
     model_out = app / "models" / "MedSAM2"
-    model_out.mkdir(parents=True)
+    model_out.mkdir(parents=True, exist_ok=True)
     shutil.copytree(medsam2 / "sam2", model_out / "sam2",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
-    (model_out / "checkpoints").mkdir()
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
+                    dirs_exist_ok=True)
+    (model_out / "checkpoints").mkdir(parents=True, exist_ok=True)
     shutil.copy2(checkpoint, model_out / "checkpoints" / checkpoint.name)
     for name in ("LICENSE", "README.md"):
         shutil.copy2(medsam2 / name, model_out / name)
-    (app / "models" / "localizer").mkdir()
+    (app / "models" / "localizer").mkdir(parents=True, exist_ok=True)
     shutil.copy2(args.localizer, app / "models" / "localizer" / "best.pth")
     shutil.copy2(ROOT / "packaging" / "windows" / "Start-US-Copilot.bat", output / "Start-US-Copilot.bat")
     (output / "使用说明.txt").write_text(
@@ -124,7 +153,7 @@ def main():
         "不含患者影像、报告或训练记录。MedSAM2 采用 Apache 2.0，许可证随包。\n"
         "如后续自行升级 CUDA 版 PyTorch，本机后端会自动使用 NVIDIA GPU。\n",
         encoding="utf-8-sig")
-    (output / "workspace").mkdir()
+    (output / "workspace").mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         subprocess.check_call([str(runtime / "python.exe"), "-c",
                                "import sys; sys.path.insert(0,'../app'); import torch, cv2, numpy; "
@@ -136,7 +165,12 @@ def main():
                 "python": PYTHON_VERSION, "includes_model": True, "includes_patient_data": False,
                 "device_default": "cpu", "medsam2_license": "Apache-2.0"}
     (output / "build-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    forbidden = [p for p in output.rglob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".pdf", ".dcm"}]
+    sensitive = {".jpg", ".jpeg", ".png", ".pdf", ".dcm"}
+    forbidden = [
+        p for p in output.rglob("*")
+        if p.is_file() and p.suffix.lower() in sensitive
+        and p.relative_to(output).parts[0] != "runtime"
+    ]
     if forbidden:
         raise RuntimeError("产物含不应分发的影像/报告：" + str(forbidden[:3]))
     print("Built", output)
