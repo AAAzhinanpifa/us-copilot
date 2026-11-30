@@ -40,6 +40,12 @@ jobs:
         run: |
           python packaging/windows/build_portable.py --zip
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Inspect packaged runtime layout
+        shell: pwsh
+        run: |
+          Get-ChildItem 'dist/US-Copilot-Windows/runtime' | Select-Object -First 12 Name
+          if (-not (Test-Path 'dist/US-Copilot-Windows/runtime/python.exe')) { throw 'Missing python.exe' }
+          if (-not (Test-Path 'dist/US-Copilot-Windows/runtime/Lib/tkinter')) { throw 'Missing tkinter' }
       - name: Smoke test from a path containing spaces and Chinese
         shell: pwsh
         run: |

@@ -52,18 +52,30 @@ def main():
     app.mkdir()
     archive = download(f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-amd64.exe",
                        args.cache / "python-installer.exe")
-    # 从同一 CPython 官方安装包展开完整、可移动的运行时，含 tkinter 原生目录选择框。
-    # 不混用 embed 包与安装器，避免 tcl/DLL 搜索路径不一致。
+    # 官方 /layout 只产生 MSI 载荷，不是 Python 安装目录。展开 release MSI，
+    # 按标准 CPython 布局组装；不要在机器上安装 Python 或修改注册表。
     layout = args.cache / "python-layout"
-    layout_python = layout / "python.exe"
-    if not layout_python.is_file():
-        subprocess.check_call([str(archive), "/quiet", "/layout", str(layout)], timeout=300)
-        candidates = [p for p in layout.rglob("python.exe")
-                      if "site-packages" not in p.parts and "Scripts" not in p.parts]
-        if len(candidates) != 1:
-            raise RuntimeError("Cannot locate python.exe in official layout: " +
-                               "; ".join(str(p.relative_to(layout)) for p in list(layout.rglob("*"))[:30]))
-        layout = candidates[0].parent
+    payload = args.cache / "python-payload"
+    if not (layout / "python.exe").is_file():
+        subprocess.check_call([str(archive), "/quiet", "/layout", str(payload)], timeout=300)
+        for package in ("core", "exe", "lib", "tcltk"):
+            msi = payload / f"{package}.msi"
+            if not msi.is_file():
+                raise RuntimeError("Missing official Python MSI: " + str(msi))
+            destination = args.cache / "msi" / package
+            subprocess.check_call(["msiexec", "/a", str(msi), "/qn",
+                                   "TARGETDIR=" + str(destination)], timeout=300)
+            candidates = [p for p in destination.rglob("python.exe")]
+            if package == "exe":
+                if len(candidates) != 1:
+                    raise RuntimeError("Cannot locate python.exe in exe.msi")
+                python_root = candidates[0].parent
+                shutil.copytree(python_root, layout, dirs_exist_ok=True)
+            else:
+                matches = [p for p in destination.rglob("python.exe")]
+                if len(matches) != 1:
+                    raise RuntimeError("Cannot locate CPython root in " + package + ".msi")
+                shutil.copytree(matches[0].parent, layout, dirs_exist_ok=True)
     shutil.copytree(layout, runtime, dirs_exist_ok=True)
     for pth in runtime.glob("python*._pth"):
         lines = [line for line in pth.read_text(encoding="utf-8").splitlines()
