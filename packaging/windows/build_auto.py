@@ -73,14 +73,16 @@ def main():
             if line not in lines:
                 lines.append(line)
         pth.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    pip = download(GET_PIP_URL, args.cache / "get-pip.py")
-    subprocess.check_call([str(runtime / "python.exe"), str(pip), "--no-warn-script-location"])
+    if sys.platform == "win32":
+        pip = download(GET_PIP_URL, args.cache / "get-pip.py")
+        subprocess.check_call([str(runtime / "python.exe"), str(pip), "--no-warn-script-location"])
     wheel = args.cache / "wheels"
     wheel.mkdir(parents=True, exist_ok=True)
     # 使用 PyPI 的 CPU 轮子：目标电脑不必配置 CUDA，后续可单独升级 CUDA 版。
     subprocess.check_call([sys.executable, "-m", "pip", "download", "--only-binary=:all:",
                            "--platform", "win_amd64", "--python-version", "3.12",
-                           "--implementation", "cp", "--abi", "cp312",
+                           "--implementation", "cp", "--abi", "cp312", "--abi", "abi3", "--abi", "none",
+                           "--index-url", "https://pypi.org/simple",
                            "--dest", str(wheel), *DEPENDENCIES])
     if sys.platform == "win32":
         subprocess.check_call([str(runtime / "python.exe"), "-m", "pip", "install", "--no-index",
